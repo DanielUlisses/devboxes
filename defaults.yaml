@@ -29,8 +29,9 @@ resources:
 # client's own resources: still win key by key): a low CPU weight and hard
 # caps, so it can't starve the other guests on a shared host. Set here only.
 runner_resources:
-  memory_mb: 3072    # memory ceiling; with swap, a 4 GB hard cap
-  swap_mb: 1024
+  memory_mb: 6144    # memory ceiling: max_jobs sandboxes split it, less 512 MB for the box
+  swap_mb: 0         # none: a job over its cap is OOM-killed, not paged to a stall
+                     # that floods the host's disk
   cores: 2
   disk: 16G
   docker_disk: 30G   # /var/lib/docker's own volume: jobs' sandboxes and the image mirror
