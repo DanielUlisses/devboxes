@@ -1041,8 +1041,9 @@ real deploy, the job-started hook fails it before its first step.
   `ghrunner` out. It is never in a home directory.
 - **Resources.** `defaults.yaml`'s `runner_resources` replaces `resources`
   for a runner: CPU weight (`cpuunits`) 50 against the default 100, so the
-  HA VM and other guests win under contention; 3 GB memory plus 1 GB swap,
-  a 4 GB hard cap; 2 cores; a 16 GB disk, plus `docker_disk`, a 30 GB thin
+  HA VM and other guests win under contention; 6 GB memory and no swap,
+  so a box at its cap OOM-kills rather than paging itself (and, through the
+  shared disk, every guest on the host) into a stall; 2 cores; a 16 GB disk, plus `docker_disk`, a 30 GB thin
   volume at `/var/lib/docker` holding the sandboxes and the image mirror, so
   a burst of jobs fills that and not the root disk. A runner's own
   `resources:` still overrides it key by key. `devbox-create --dry-run`
@@ -1051,6 +1052,14 @@ real deploy, the job-started hook fails it before its first step.
   `/var/lib/docker`, shut the box down, then on the host `pct set <vmid>
   --mp0 local-lvm:30,mp=/var/lib/docker,mountoptions=discard` and start it.
   No `nosuid` or `nodev` on it, unlike `/tmp`'s: images need both.
+- **Job limits.** The dispatcher gives each sandbox a memory cap, the box's
+  memory less 512 MB split among `max_jobs` (2.8 GB each at 6 GB and two
+  jobs), with no swap and a pids limit, so a job over it is OOM-killed alone.
+  Every cycle, before it calls GitHub, it also kills a sandbox whose tasks
+  were all stalled on memory more than 25% of the last minute (a job
+  thrashing just under its cap) or that has run for 3 hours (a job whose
+  cancel never reached its processes). The job fails, the runner exits and
+  the box takes the next one.
 - **No LAN listeners.** `devbox sync` masks `sshd` (Tailscale SSH serves the
   tailnet; `pct enter` on the host still works) and turns off
   systemd-resolved's LLMNR and mDNS listeners. It then reports anything

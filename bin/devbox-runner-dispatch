@@ -28,6 +28,20 @@ CYCLE=20          # seconds between cycles
 BACKOFF_MAX=300   # longest wait after repeated errors
 IDLE_TIMEOUT=900  # a runner still without a job after this long is removed
 STOP_WAIT=30      # seconds a stopped sandbox gets before it is killed; the unit's TimeoutStopSec is 60
+# A sandbox's limits, so one job can't take the box (and through its disk,
+# the host) down with it. Memory: the box's, less BOX_RESERVE_MB for the box
+# itself (dockerd, the mirror, this script), split evenly among max_jobs, with
+# no swap: a job over it is OOM-killed instead of paging the box to a stall.
+BOX_RESERVE_MB=512
+JOB_MEMORY_MIN_MB=512
+# A job can still stall below its cap, its code pages evicted and read back
+# over and over: a sandbox whose tasks were all stalled on memory more than
+# STALL_FULL_PCT% of the last minute is killed, and its job fails.
+STALL_FULL_PCT=25
+# The longest a runner lives, idle wait included, before its sandbox is
+# killed: a backstop for a job whose cancel never reached its processes.
+JOB_MAX_SECONDS=10800
+PIDS_LIMIT=8192
 # Every sandbox carries this label, so a restart can find those left behind.
 SANDBOX_LABEL=devbox.runner-job
 SANDBOX_IMAGE=devbox-runner-job:base
@@ -396,7 +410,7 @@ idle_runners() {
 # environment, not its command line. The job can't reach this box's docker: it
 # gets the dockerd in its sandbox.
 start_runner() {
-  local name resp cfg id pid
+  local name resp cfg id pid mem
   name="$PREFIX-$(date +%s)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   # Called as an if condition, where set -e is off: each step checks itself.
   resp="$(api POST "/orgs/$ORG/actions/runners/generate-jitconfig" "$(jq -cn \
@@ -408,6 +422,7 @@ start_runner() {
     log "$name: generate-jitconfig returned no config"
     return 1
   fi
+  mem="$(job_memory_mb)"
   (
     # A box without 1Password passes no token; a deploy box passes its
     # trusted workflows, which the job's hook checks the job against.
@@ -416,6 +431,7 @@ start_runner() {
     DEVBOX_TRUSTED_WORKFLOWS="$(jq -r '.[]' <<<"$TRUSTED_JSON")"
     exec docker run --rm --init --privileged --name "$name" --hostname "$name" \
       --label "$SANDBOX_LABEL" --network "$SANDBOX_NETWORK" \
+      --memory "${mem}m" --memory-swap "${mem}m" --pids-limit "$PIDS_LIMIT" \
       -v /usr:/usr:ro -v /opt:/opt:ro -v /etc:/host-etc:ro -v /var/lib/docker \
       -e RUNNER_JITCONFIG ${OP_TOKEN:+-e OP_SERVICE_ACCOUNT_TOKEN} -e DEVBOX_TRUSTED_WORKFLOWS \
       -e "SANDBOX_GATEWAY=$SANDBOX_GATEWAY" \
@@ -425,7 +441,43 @@ start_runner() {
   R_NAME[$pid]="$name"
   R_ID[$pid]="$id"
   R_START[$pid]="$(date +%s)"
-  log "$name: started (runner id $id, labels $(jq -r 'join(",")' <<<"$LABELS_JSON"))"
+  log "$name: started (runner id $id, labels $(jq -r 'join(",")' <<<"$LABELS_JSON"), memory ${mem}M)"
+}
+
+# A sandbox's memory cap in MB: the box's memory (lxcfs shows the container's
+# own limit in /proc/meminfo) less BOX_RESERVE_MB, split among max_jobs, and
+# never below JOB_MEMORY_MIN_MB.
+job_memory_mb() {
+  local total
+  total="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
+  total=$(((total - BOX_RESERVE_MB) / MAX_JOBS))
+  ((total >= JOB_MEMORY_MIN_MB)) || total=$JOB_MEMORY_MIN_MB
+  printf '%s\n' "$total"
+}
+
+# Kills the sandboxes that are thrashing (all their tasks stalled on memory
+# more than STALL_FULL_PCT% of the last minute) or have outlived
+# JOB_MAX_SECONDS. docker kill, not stop: a stalled job won't exit in time
+# anyway. Its runner then exits and reap cleans up; GitHub fails the job.
+watchdog() {
+  local pid name cid full now
+  now="$(date +%s)"
+  for pid in "${!R_NAME[@]}"; do
+    alive "$pid" || continue
+    name="${R_NAME[$pid]}"
+    if ((now - R_START[$pid] > JOB_MAX_SECONDS)); then
+      log "$name: still running after ${JOB_MAX_SECONDS}s, killing its sandbox"
+      docker kill "$name" >/dev/null 2>&1 || true
+      continue
+    fi
+    cid="$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null)" || continue
+    full="$(awk '$1 == "full" {sub("avg60=", "", $3); print int($3)}' \
+      "/sys/fs/cgroup/system.slice/docker-$cid.scope/memory.pressure" 2>/dev/null)" || continue
+    if [[ -n $full ]] && ((full > STALL_FULL_PCT)); then
+      log "$name: stalled on memory ${full}% of the last minute (cap $(job_memory_mb)M), killing its sandbox"
+      docker kill "$name" >/dev/null 2>&1 || true
+    fi
+  done
 }
 
 # Deregisters offline runners this box registered before it last stopped.
@@ -549,6 +601,9 @@ main() {
   log "started"
   wait=$CYCLE
   while :; do
+    # First and on its own: a cycle that fails (GitHub down, a backoff) must
+    # not leave a thrashing sandbox running.
+    watchdog
     if cycle; then
       wait="$(next_wait)"
     else
