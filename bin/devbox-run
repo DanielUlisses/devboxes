@@ -967,7 +967,7 @@ session_json() {
       state: (if .state == "stopped" then "stopped" elif $alive then "running"
               elif $exit.exit_code != null then "exited" else "lost" end),
       pid: ($pid | if . == "" then null else tonumber end),
-      dir, repo, branch, base, command: ($run // .command), agent: (.agent.user // null), started_at, created_at, runs,
+      dir, repo, branch, base, command: (($run // .command) | if type == "array" then map(if type == "string" and length > 500 then .[0:200] + "… (\(length) chars)" else . end) else . end), agent: (.agent.user // null), started_at, created_at, runs,
       ended_at: (if $alive then null else $exit.ended_at end),
       exit_code: (if $alive then null else $exit.exit_code end),
       last_output_at: ($act | if . == "" then null else . end),

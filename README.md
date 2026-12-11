@@ -1640,7 +1640,11 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   anyway?", read off the pane), `notice`, `model` (`{id, name}`, as the
   status line last saw it), `rate_limits` (`five_hour`/`seven_day`:
   `used_percentage`, `resets_at`) with `status_at`, the transcript, and `git` (branch,
-  head, base, ahead/behind, dirty, upstream, pushed). `--pr` adds the pull
+  head, base, ahead/behind, dirty, upstream, pushed). In `command`, an argument
+  over 500 characters (claude's `--agents` JSON, ~20 KB) shows only its first
+  200 and its length: the daemon polls `status` on a box of fifty sessions, and
+  output past a pipe's 64 KiB left its timed-out `jq` blocked, holding the
+  caller's pipes. `meta.json` and `cmd.run` keep it whole. `--pr` adds the pull
   request from `gh` (github.com or the remote's Enterprise host) or `az`,
   cached 60 s.
 - `say` pastes the text as one bracketed paste and presses Enter; it refuses
