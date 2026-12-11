@@ -360,6 +360,12 @@ check_run() {
   sleep 0.5
   expect_status w4 '.dialog' trust "run/an --add-dir dialog shows in status as trust"
   "$r" stop w4
+
+  long="$(printf 'x%.0s' {1..600})"
+  "$r" start w7 --dir "$dir/plain" -- bash -c 'sleep 30' w7 "$long" >/dev/null
+  expect_status w7 '.command[4]' "$(printf 'x%.0s' {1..200})… (600 chars)" \
+    "run/status shortens a command argument over 500 characters"
+  "$r" stop w7
   "$r" start w5 --trust --dir "$dir/added" --env FAKE_TRUST=1 --prompt "after dirs" -- "$fake" --add-dir "$dir/extra1" "$dir/extra2" >/dev/null
   if wait_for w5 "got: after dirs" || wait_for w5 "got: after dirs"; then
     pass "run/--trust answers each --add-dir dialog, then the prompt goes in"
