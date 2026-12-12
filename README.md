@@ -461,7 +461,8 @@ reported and the rest still run, then `update` (and the sync) exits 1:
   and 1password, plus any client `<tool>@latest`), then `mise prune`.
 - **claude:** `claude update`.
 - **agy:** installs it when missing, else `agy update`.
-- **cursor-agent:** installs it when missing, else `cursor-agent update`.
+- **cursor-agent:** installs it when missing, else `cursor-agent update`;
+  skipped on a `loop: short` box (only the old loop's `tk.sh pr` uses it).
 - **az:** with Azure DevOps repos, `az extension update --name
   azure-devops` (added when missing); `az` itself comes with pacman.
 - **configs:** gh's `config.yml` and the nvim config gain files new in this
@@ -633,6 +634,7 @@ what's missing:
   login, no API key; both print a URL to open on another machine. `agy`
   asks you to paste a code back, then exit it. Check with `cursor-agent
   status` and `agy models` (it asks you to sign in when logged out).
+  A `loop: short` box skips cursor-agent.
 - **az**, with Azure DevOps repos only: `az login --use-device-code
   --allow-no-subscriptions` (open the URL, enter the code). When the login
   reaches several tenants it lists them and asks which one holds the Azure
@@ -655,7 +657,8 @@ what's missing:
   GitHub account; Azure DevOps doesn't check signatures;
 - installs `agy` (Google Antigravity) and `cursor-agent` (Cursor) for the
   box user from their vendors' installers, into `~/.local/bin`; check with
-  `command -v agy` and `cursor-agent --version` (devbox boxes only, not runners);
+  `command -v agy` and `cursor-agent --version` (devbox boxes only, not runners;
+  cursor-agent not on a `loop: short` box);
 - with Azure DevOps repos (`git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`
   in `repos:`), makes a second key, `~/.ssh/id_rsa_ado` (Azure DevOps only
   takes RSA keys), which ssh uses for `ssh.dev.azure.com` alone, and pins
