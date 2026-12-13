@@ -2342,7 +2342,7 @@ login() {
   # Neither has an API key; both print a URL to open on another machine.
   # Installed here too: login comes before finish on a fresh box.
   install_agy || true
-  install_cursor_agent || true
+  if [[ $(box_loop "$config") != short ]]; then install_cursor_agent || true; fi
   if agy_logged_in; then
     say "agy: already logged in"
   else
@@ -2354,7 +2354,9 @@ login() {
       say "agy: could not confirm login; run agy to check"
     fi
   fi
-  if cursor-agent status 2>/dev/null | grep -q -i 'logged in as'; then
+  if [[ $(box_loop "$config") == short ]]; then
+    say "cursor-agent: skipped (loop: short)"
+  elif cursor-agent status 2>/dev/null | grep -q -i 'logged in as'; then
     say "cursor-agent: already logged in"
   else
     say "cursor-agent: log in (open the URL it prints on another machine)"
@@ -2737,7 +2739,7 @@ finish() {
   isolated old_loop_only "$config" ovis install_ovis "$config"
   ((STATUS == 0)) || say "ovis: failed; rerun devbox update"
   install_agy || true
-  install_cursor_agent || true
+  isolated old_loop_only "$config" cursor-agent install_cursor_agent
 
   sync_repos "$config"
   mkdir -p "${FINISHED%/*}"
@@ -2816,8 +2818,8 @@ box_loop() {
   jq -r '.loop // "old"' <<<"$1"
 }
 
-# Runs "$@" unless the box is on the short loop, which leaves Herdr and Ovis
-# as they are: not installed, updated or started (an old agent still finishing
+# Runs "$@" unless the box is on the short loop, which leaves Herdr, Ovis and
+# cursor-agent (only the old loop's tk.sh pr writes PRs with it) as they are: not installed, updated or started (an old agent still finishing
 # in Herdr keeps running; removing Herdr comes with the old loop's retirement).
 old_loop_only() {
   local config="$1" name="$2"
@@ -3518,7 +3520,7 @@ update() {
   run_step mise update_mise
   run_step claude update_claude
   run_step agy update_agy
-  run_step cursor-agent update_cursor_agent
+  run_step cursor-agent old_loop_only "$config" cursor-agent update_cursor_agent
   [[ -z $(ado_orgs "$config") ]] || run_step az update_az
   run_step configs copy_configs
   run_step nvim update_nvim
