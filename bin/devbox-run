@@ -103,7 +103,8 @@ tmux_server() {
   tm new-session -d -s _keep 'exec sleep infinity'
 }
 
-# The server's options, read only when this socket's server starts.
+# The server's options, read when this socket's server starts (and again by
+# attach, so a server started before a change of keys picks it up).
 tmux_conf() {
   mkdir -p "$STATE_ROOT"
   chmod 700 "$STATE_ROOT"
@@ -114,7 +115,10 @@ tmux_conf() {
     'set -g history-limit 50000' \
     'set -g exit-empty off' \
     'set -g default-terminal tmux-256color' \
-    'set -g window-size latest')"
+    'set -g window-size latest' \
+    '# The keys a person attaching finds (devbox-run attach): the box'"'"'s tmux' \
+    '# keys, stowed by devbox from dotfiles/tmux.' \
+    "source-file -q \"$HOME/.config/tmux/keys.conf\"")"
   [[ -f $STATE_ROOT/tmux.conf && $(<"$STATE_ROOT/tmux.conf") == "$want" ]] ||
     printf '%s\n' "$want" >"$STATE_ROOT/tmux.conf"
   tmux_server
@@ -1033,6 +1037,8 @@ cmd_attach() {
   local name="${1:-}"
   [[ -n $name ]] || fail 2 "attach: no name"
   need_session "$name"
+  tmux_conf
+  tm source-file "$STATE_ROOT/tmux.conf" >/dev/null 2>&1 || true
   [[ -n $(pane_info "$name") ]] || die "$name has no pane (resume it first)"
   exec tmux -L "$SOCKET" attach -t "=$name:"
 }
