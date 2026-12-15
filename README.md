@@ -25,7 +25,7 @@ bin/devbox-runner-job  what a job's sandbox runs: its own /etc, dockerd and copy
 bin/devbox-runner-hook  a deploy box's job-started hook: fails any job but a trusted deploy
 bin/devbox-hub-deploy  a hub box's deploy user's shell: only push /opt/ticket-board and reinstall it
 bootstrap.sh           first thing a new box runs: clones this repo, hands over to devbox
-dotfiles/              bash, git, gh and nvim config stowed into every box (no identity, no secrets)
+dotfiles/              bash, git, tmux, gh and nvim config stowed into every box (no identity, no secrets)
 lib/pve.sh             the one way bin/ scripts talk to the host
 lib/host-name.sh       what a Proxmox host's ssh name may be, for devbox-config and the bash scripts
 host/setup.sh          prepares the dedicated Proxmox host (run on the host)
@@ -315,7 +315,7 @@ bootstrap`, which:
   1Password CLI (`op`), node 26 (global, for `npx`) and Bun (Ovis runs on it) in
   mise's system config,
   `/etc/mise/config.toml`;
-- stows this repo's `dotfiles/` `bash` and `git` packages into the user's
+- stows this repo's `dotfiles/` `bash`, `git` and `tmux` packages into the user's
   home (files in the way are moved to `<file>.bak`), and copies gh's
   `config.yml` and the nvim config, since both tools write there (a re-run
   only adds files missing from the box). The shell prompt is starship's
@@ -465,6 +465,9 @@ reported and the rest still run, then `update` (and the sync) exits 1:
   skipped on a `loop: short` box (only the old loop's `tk.sh pr` uses it).
 - **az:** with Azure DevOps repos, `az extension update --name
   azure-devops` (added when missing); `az` itself comes with pacman.
+- **tmux:** stows the `tmux` dotfiles package (the keys below), so a box
+  finished before it gets them; a hand-made file in the way is moved to
+  `<file>.bak`.
 - **configs:** gh's `config.yml` and the nvim config gain files new in this
   repo; files already on the box, edited or not, are left alone. A
   `bin/devbox-sync` doesn't pull the box's checkout, so new files reach it
@@ -1682,6 +1685,33 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   `--agent`, sessions run as the box user whatever `agent_user` says.
 - At boot, the box user's `devbox-run-resume.service` (installed and enabled
   by `devbox update`, never started by it) runs `devbox-run resume --all`.
+
+### tmux keys
+
+Every tmux on a box, your own and devbox-run's server (where `devbox-run
+attach` and the hub's Terminal button land), uses the keys in
+`dotfiles/tmux/.config/tmux/keys.conf`, shaped like the desktop: Herdr's
+prefix keys and Omarchy's prefix and Alt keys. `tmux.conf` beside it adds
+Omarchy's general options for your own tmux. devbox-run's server reads the
+keys when it starts and again on each `attach`, so a `devbox sync` reaches a
+running server without restarting its sessions.
+
+| Keys | Does |
+|---|---|
+| `Ctrl+Space`, or `Ctrl+b` | prefix |
+| prefix `v` / `-`, or `Alt+Shift+Enter` / `Alt+Enter` | split right / down |
+| prefix `h j k l`, or `Ctrl+Alt+arrows` | focus a pane |
+| prefix `H J K L` | swap with the pane that way |
+| prefix `r`, then `h j k l` or arrows; or `Ctrl+Alt+Shift+arrows` | resize |
+| prefix `z` | zoom |
+| prefix `x` / `X` / `D` | close pane / tab / workspace (asks first) |
+| prefix `c`, `n`, `p`, `1`-`9`, `T`; or `Alt+1`-`9`, `Alt+Left/Right` | new, next, previous, go to, rename tab (tmux window) |
+| `Alt+Shift+Left/Right` | move the tab |
+| prefix `w` / `g` / `N` / `W`; or `Alt+Up/Down` | workspaces (tmux sessions): pick, go to, new, rename; previous/next |
+| prefix `b` | status bar on/off |
+| prefix `q` or `d` | detach (the session goes on) |
+| prefix `[`, then `v` and `y` | copy mode, vi keys |
+| prefix `R` | reload (your own tmux) |
 
 `bin/devbox-check`'s `run` section drives it against `tests/run/fake-claude`
 (and `tests/run/fake-agent-wrapper` for `--agent`).
