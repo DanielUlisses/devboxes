@@ -11,6 +11,7 @@
 # on "No, exit" too. With FAKE_HOOK, a message starting "cold" meets a
 # prompt hook like cache-tax: drop writes claude's "Prompt dropped by a hook"
 # entry and no turn; ask shows "Send it anyway?" until a key, then drops it.
+# A message "ask" opens a question dialog (see ask below).
 set -uo pipefail
 sid="" settings="" resume="" prompt=""
 adds=()
@@ -34,8 +35,13 @@ mkdir -p "$(dirname "$tr")"
 hook() {
   [[ -n $settings ]] || return 0
   local c
-  c="$(jq -r --arg e "$1" '.hooks[$e][0].hooks[0].command' "$settings")"
-  jq -nc --arg s "$sid" --arg t "$tr" '{session_id: $s, transcript_path: $t, source: "startup"}' | bash -c "$c"
+  c="$(jq -r --arg e "$1" '.hooks[$e][0].hooks[0].command // empty' "$settings")"
+  [[ -n $c ]] || return 0
+  if [[ -n ${2:-} ]]; then
+    printf '%s' "$2" | bash -c "$c"
+  else
+    jq -nc --arg s "$sid" --arg t "$tr" '{session_id: $s, transcript_path: $t, source: "startup"}' | bash -c "$c"
+  fi
 }
 entry() {
   jq -nc --arg ty "$1" --arg tx "$2" '{type: $ty, message: {role: $ty, content: [{type: "text", text: $tx}]}}' >>"$tr"
@@ -84,6 +90,34 @@ if [[ -n ${FAKE_TRUST:-} ]]; then
     dialog "Adding a new directory: $a. Claude Code will be able to read files in it." "Yes, add it"
   done
 fi
+# A message "ask" makes it ask, as claude's AskUserQuestion does: the
+# PreToolUse hook gets the questions, the dialog shows until a key, and only
+# then does the call reach the transcript, with the answer (1) or as cancelled
+# (Escape), as claude writes it. Escape ends the turn without Stop.
+ask() {
+  local id="toolu_fake_$RANDOM" in c rest=""
+  in="$(jq -nc --arg id "$id" '{hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_use_id: $id,
+    tool_input: {questions: [{question: "Pick a color?", header: "Color", options: [{label: "Red"}, {label: "Blue"}], multiSelect: false}]}}')"
+  hook UserPromptSubmit
+  entry user ask
+  hook PreToolUse "$in"
+  printf '\e[2J\e[H Pick a color?\n ❯ 1. Red\n   2. Blue\n   3. Type something.\n Enter to select · Esc to cancel\n'
+  IFS= read -r -N1 c
+  if [[ $c == $'\e' ]]; then
+    IFS= read -r -N8 -t 0.1 rest || true
+  fi
+  jq -nc --arg id "$id" '{type: "assistant", message: {role: "assistant", content: [{type: "tool_use", id: $id, name: "AskUserQuestion", input: {}}]}}' >>"$tr"
+  printf '\e[2J\e[H'
+  if [[ $c == $'\e' && -z $rest ]]; then
+    jq -nc --arg id "$id" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $id, is_error: true, content: "The user doesn'"'"'t want to proceed"}]}}' >>"$tr"
+    printf 'asked: cancelled\n'
+    return 0
+  fi
+  jq -nc --arg id "$id" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $id, content: "answered"}]}}' >>"$tr"
+  hook PostToolUse '{"tool_name": "AskUserQuestion"}'
+  printf 'asked: answered %s\n' "$c"
+  hook Stop
+}
 banner
 [[ -n $prompt ]] && turn "$prompt"
 printf '\e[?2004h'
@@ -96,6 +130,7 @@ while IFS= read -r -N1 c; do
     msg="${buf%?}"
     buf=""
     [[ $msg == exit ]] && exit 7
+    if [[ $msg == ask ]]; then ask; continue; fi
     if [[ -n ${FAKE_HOOK:-} && $msg == cold* ]]; then
       if [[ $FAKE_HOOK == ask ]]; then
         printf ' cache-tax: the prompt cache went cold. Send it anyway?\n ❯ 1. Send anyway\n   2. Don'"'"'t send\n'
