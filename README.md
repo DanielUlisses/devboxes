@@ -1535,7 +1535,8 @@ gateway:
   never pulled; the same `tk-deploy` shell), and sync runs ticket-board's
   `install.sh gateway`: a venv, and the `hub-mcp` system unit on
   `127.0.0.1:8765`, as its own user, with `ProtectSystem=strict`, no
-  capabilities and a syscall filter. Sync also writes
+  capabilities, a syscall filter and an IP allowlist (loopback and the
+  hub's tailnet IP only). Sync also writes
   `/etc/hub-mcp/hub-mcp.env` from the `gateway:` block (no secrets) and pins
   the hub's name to `hub_ip` in `/etc/hosts` (boxes take no MagicDNS).
 - **Logins.** `devbox login` joins the tailnet as **`tag:duet-gateway`**,
