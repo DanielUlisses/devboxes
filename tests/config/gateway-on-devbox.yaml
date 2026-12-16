@@ -1,0 +1,4 @@
+# expect: gateway: allowed only when role is gateway (role is devbox)
+claude_account: work
+gateway:
+  public_url: https://mcp.example.com

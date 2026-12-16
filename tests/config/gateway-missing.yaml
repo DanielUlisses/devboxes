@@ -1,0 +1,7 @@
+# expect: gateway.public_url: required when role is gateway
+role: gateway
+hostname: hub-mcp
+gateway:
+  hub_url: https://tk-hub.example.ts.net
+  hub_ip: 100.64.0.10
+  redirect_uris: [https://duet.example.com/oauth/callback]
