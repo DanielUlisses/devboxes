@@ -1,0 +1,9 @@
+# expect: repos: not allowed when role is gateway
+role: gateway
+hostname: hub-mcp
+repos: [example/repo]
+gateway:
+  public_url: https://mcp.example.com
+  hub_url: https://tk-hub.example.ts.net
+  hub_ip: 100.64.0.10
+  redirect_uris: [https://duet.example.com/oauth/callback]

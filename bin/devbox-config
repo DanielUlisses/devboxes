@@ -204,6 +204,32 @@ def runners($p; $required):
     (.runner_group | int_min("\($p).runner_group"; 1))
   end;
 
+# A gateway box'"'"'s hub-mcp (ticket-board docs/duet.md): the gateway'"'"'s public
+# https URL, the hub'"'"'s tailnet https URL and IP, Duet'"'"'s OAuth client id and redirect
+# URIs, and whether Duet may register itself. No secrets: the gateway'"'"'s duet
+# token and the Cloudflare tunnel token are pasted at devbox login.
+def gateway($p; $required):
+  def needed($f): if $required then err("\($p).\($f)"; "required when role is gateway") else empty end;
+  "^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?/?$" as $https
+  | "(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})" as $o
+  | if . == null then needed("public_url"), needed("hub_url"), needed("hub_ip"), needed("redirect_uris")
+  elif type != "object" then err($p; "must be a mapping \(got)")
+  else
+    unknown_keys("\($p)."; ["public_url", "hub_url", "hub_ip", "client_id", "redirect_uris", "dcr"]),
+    (.public_url | if . == null or . == "" then needed("public_url")
+      else str_match("\($p).public_url"; $https; "an https URL like https://mcp.example.com") end),
+    (.hub_url | if . == null or . == "" then needed("hub_url")
+      else str_match("\($p).hub_url"; $https; "the hub'"'"'s https tailnet URL like https://tk-hub.example.ts.net") end),
+    # The box takes no MagicDNS: sync pins the hub'"'"'s name to this in /etc/hosts.
+    (.hub_ip | if . == null or . == "" then needed("hub_ip")
+      else str_match("\($p).hub_ip"; "^(100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.\($o)\\.\($o)|fd7a:115c:a1e0:[0-9a-f:]+)$"; "a tailnet IP (100.64.0.0/10 or fd7a:115c:a1e0::/48)") end),
+    (.client_id | str_match("\($p).client_id"; "^[A-Za-z0-9._-]{1,64}$"; "an OAuth client id (letters, digits, . _ -)")),
+    (.redirect_uris | if . == null or . == [] then needed("redirect_uris")
+      else str_list("\($p).redirect_uris"; "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^[:space:],]*$"; "an https redirect URI") end),
+    (.dcr | if . == null or type == "boolean" then empty
+      else err("\($p).dcr"; "must be true or false \(got)") end)
+  end;
+
 # A devbox'"'"'s ticket-board hub: https URL, the hub'"'"'s tailnet IP (CGNAT
 # 100.64.0.0/10, or Tailscale IPv6 fd7a:115c:a1e0::/48), and an op:// reference.
 def tk_hub($p):
@@ -245,8 +271,8 @@ if . == null then {} else . end
   else
     unknown_keys(""; ["hostname", "host", "role", "claude_account", "git_name", "git_email", "resources", "packages", "tools", "skills",
                      "repos", "plugins", "timezone", "backup", "backup_schedule", "backup_keep", "runners", "tk_hub", "metrics",
-                     "remote_control", "remote_control_tickets", "loop", "skills_catalog", "agent_user", "agent_token_ref", "agent_tfc_token_ref", "mcp_servers", "bridges", "ovis", "ovis_owner", "ovis_token_ref"]
-                     + if $required then [] else ["runner_resources", "hub_resources"] end),
+                     "remote_control", "remote_control_tickets", "loop", "skills_catalog", "agent_user", "agent_token_ref", "agent_tfc_token_ref", "mcp_servers", "bridges", "ovis", "ovis_owner", "ovis_token_ref", "gateway"]
+                     + if $required then [] else ["runner_resources", "hub_resources", "gateway_resources"] end),
 
     (.hostname | str_match("hostname"; "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$";
       "a lowercase hostname (letters, digits, inner dashes, max 63)")),
@@ -255,17 +281,23 @@ if . == null then {} else . end
       else str_match("host"; $host_re;
         "the ssh name of a Proxmox host (letters, digits, . _ -), or empty for $DEVBOX_HOST") end),
 
-    (.role | if . == null or IN("devbox", "runner", "hub") then empty
-      else err("role"; "must be devbox, runner or hub \(got)") end),
+    (.role | if . == null or IN("devbox", "runner", "hub", "gateway") then empty
+      else err("role"; "must be devbox, runner, hub or gateway \(got)") end),
 
-    # A hub has no Claude, git identity, mise tools, skills, plugins or repos:
-    # a client file setting one of them on a hub is a mistake, not a no-op.
+    # A hub or gateway has no Claude, git identity, mise tools, skills, plugins
+    # or repos: a client file setting one of them there is a mistake, not a no-op.
     ((.role // $default_role) as $role
-     | if $required and $role == "hub" then
+     | if $required and IN($role; "hub", "gateway") then
          . as $c
          | ("claude_account", "git_name", "git_email", "tools", "skills", "plugins", "repos")
-         | select($c[.] != null) | err(.; "not allowed when role is hub")
+         | select($c[.] != null) | err(.; "not allowed when role is \($role)")
        else empty end),
+
+    # The gateway block belongs to a gateway box, and a gateway box needs it.
+    ((.role // $default_role) as $role
+     | if $required and $role != "gateway" and .gateway != null
+       then err("gateway"; "allowed only when role is gateway (role is \($role))")
+       else .gateway | gateway("gateway"; $required and $role == "gateway") end),
 
     (if $required and .claude_account == null and (.role // $default_role) == "devbox"
      then err("claude_account"; "required when role is devbox")
@@ -279,6 +311,7 @@ if . == null then {} else . end
     (.resources | resources("resources")),
     (.runner_resources | resources("runner_resources")),
     (.hub_resources | resources("hub_resources")),
+    (.gateway_resources | resources("gateway_resources")),
 
     # A client file'"'"'s runners need its effective role, inherited or its own;
     # defaults.yaml holds the block'"'"'s defaults whatever its role.
@@ -431,13 +464,15 @@ def strip_nulls: if type == "object" then with_entries(select(.value != null) | 
 | ($d0 | ($d0 * $c).role as $role
        | if $role == "runner" then .resources = .runner_resources
          elif $role == "hub" then .resources = .hub_resources
+         elif $role == "gateway" then .resources = .gateway_resources
          else . end
-       | del(.runner_resources, .hub_resources)) as $d
+       | del(.runner_resources, .hub_resources, .gateway_resources)) as $d
 | ($d * $c)
 | .hostname //= "dev-\($name)"
 | .skills = (reduce (($d.skills // []) + ($c.skills // []))[] as $s ([]; if IN(.[]; $s) then . else . + [$s] end))
-| {hostname, host, role, claude_account, git_name, git_email, resources, packages, tools, skills, repos, plugins, timezone, backup, backup_schedule, backup_keep, runners, tk_hub, metrics, remote_control, remote_control_tickets, loop, skills_catalog, agent_user, agent_token_ref, agent_tfc_token_ref, mcp_servers, bridges, ovis, ovis_owner, ovis_token_ref}
+| {hostname, host, role, claude_account, git_name, git_email, resources, packages, tools, skills, repos, plugins, timezone, backup, backup_schedule, backup_keep, runners, tk_hub, metrics, remote_control, remote_control_tickets, loop, skills_catalog, agent_user, agent_token_ref, agent_tfc_token_ref, mcp_servers, bridges, ovis, ovis_owner, ovis_token_ref, gateway}
 | if .role == "runner" then . else del(.runners) end
+| if .role == "gateway" then . else del(.gateway) end
 | if .role == "devbox" then .remote_control = false | .remote_control_tickets = false
   else del(.remote_control, .remote_control_tickets) end
 | if .role == "devbox" then .ovis //= true | .ovis_owner //= "" | .ovis_token_ref //= "" else del(.ovis, .ovis_owner, .ovis_token_ref) end

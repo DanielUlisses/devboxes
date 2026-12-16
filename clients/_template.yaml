@@ -19,9 +19,13 @@
 # tk-hub LXC: base packages, uv and Tailscale (as tag:tk-hub), and
 # UlissesTech/ticket-board's `install.sh hub`, with defaults.yaml's
 # hub_resources. A hub may not set claude_account, git_name, git_email,
-# tools, skills, plugins or repos. A runner or hub usually sets hostname
-# too, to drop the dev- prefix (a hub: tk-hub). See README.md, Runner boxes
-# and Hub box. Default: devbox.
+# tools, skills, plugins or repos; or gateway, the hub-mcp LXC for Duet
+# (ticket-board docs/duet.md): base packages, uv, Tailscale (as
+# tag:duet-gateway) and cloudflared, ticket-board's `install.sh gateway`,
+# and the `gateway:` block below, with defaults.yaml's gateway_resources; it
+# may set none of what a hub may not. A runner, hub or gateway usually sets
+# hostname too, to drop the dev- prefix (a hub: tk-hub). See README.md,
+# Runner boxes, Hub box and Gateway box. Default: devbox.
 # role: devbox
 
 # Proxmox host the box runs on: a label, the host's ssh name (as in
@@ -55,6 +59,17 @@
 #   # The id of the org runner group runners join. Default 1 (Default).
 #   runner_group: 1
 
+# A gateway box's hub-mcp (ticket-board docs/duet.md). Allowed only when role
+# is gateway, and required there. No secrets: the gateway's duet token and
+# the Cloudflare tunnel token are pasted at devbox login.
+# gateway:
+#   public_url: https://mcp.example.com         # what Duet connects to (the tunnel's host name)
+#   hub_url: https://tk-hub.example.ts.net      # the hub, over the tailnet
+#   hub_ip: 100.64.0.10                         # its tailnet IP: the box takes no MagicDNS, so sync pins the name in /etc/hosts
+#   redirect_uris: [https://duet.example.com/oauth/callback]   # Duet's, as the hub's TK_HUB_DUET_REDIRECT_URIS
+#   client_id: duet                             # default duet
+#   dcr: false                                  # true: Duet may register itself; default false
+
 # Which Claude account the devbox signs in with: a label, never an email.
 # Required when role is devbox; a runner box has no Claude, and a hub box
 # may not set it.
@@ -82,9 +97,11 @@ claude_account: example
 #   onboot: true       # start the VM when the host boots
 
 # Runner boxes use defaults.yaml's runner_resources in place of these
-# defaults, and hub boxes its hub_resources; neither is a client field.
+# defaults, hub boxes its hub_resources and gateway boxes its
+# gateway_resources; none is a client field.
 # runner_resources: (defaults.yaml only)
 # hub_resources: (defaults.yaml only)
+# gateway_resources: (defaults.yaml only)
 
 # Extra pacman packages, on top of the base image.
 packages:

@@ -1,0 +1,9 @@
+# expect: ok
+# A gateway client: its role, a hostname and the gateway block.
+role: gateway
+hostname: hub-mcp
+gateway:
+  public_url: https://mcp.example.com
+  hub_url: https://tk-hub.example.ts.net
+  hub_ip: 100.64.0.10
+  redirect_uris: [https://duet.example.com/oauth/callback]

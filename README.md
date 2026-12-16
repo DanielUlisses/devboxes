@@ -23,7 +23,7 @@ bin/devbox-run         the runner: detached Claude Code sessions in tmux (start,
 bin/devbox-runner-dispatch  a runner box's dispatcher: one just-in-time Actions runner per queued job
 bin/devbox-runner-job  what a job's sandbox runs: its own /etc, dockerd and copy of the runner
 bin/devbox-runner-hook  a deploy box's job-started hook: fails any job but a trusted deploy
-bin/devbox-hub-deploy  a hub box's deploy user's shell: only push /opt/ticket-board and reinstall it
+bin/devbox-hub-deploy  a hub (or gateway) box's deploy user's shell: only push /opt/ticket-board and reinstall it
 bootstrap.sh           first thing a new box runs: clones this repo, hands over to devbox
 dotfiles/              bash, git, tmux, gh and nvim config stowed into every box (no identity, no secrets)
 lib/pve.sh             the one way bin/ scripts talk to the host
@@ -109,9 +109,11 @@ Prints `defaults.yaml` merged with the client's file
 `--json`). Mappings merge key by key, lists replace, except `skills`, which
 appends the client's extras to the base list (duplicates dropped). `hostname` defaults to
 `dev-<client>`. `role` is `devbox` (the default), `runner` (see [Runner
-boxes](#runner-boxes)) or `hub` (see [Hub box](#hub-box)); `claude_account`
+boxes](#runner-boxes)), `hub` (see [Hub box](#hub-box)) or `gateway` (see
+[Gateway box](#gateway-box)); `claude_account`
 is required only for a devbox, a runner starts from `runner_resources`
-instead of `resources`, and a hub from `hub_resources`. A hub may not set
+instead of `resources`, a hub from `hub_resources` and a gateway from
+`gateway_resources`. A hub or gateway may not set
 `claude_account`, `git_name`, `git_email`, `tools`, `skills`, `plugins` or
 `repos` (`<field>: not allowed when role is hub`). `runners`
 (`org`, `labels`, `max_jobs`) is allowed only on a runner, where `org` and a
@@ -1505,6 +1507,122 @@ One time, to set it up: merge these rules into the tailnet policy, run
 `bin/devbox-sync tk-hub`, then in ticket-board set the repository variable
 `TK_HUB_HOST` to the hub's `tailscale ip -4` and run the deploy workflow once
 by hand (Actions, Run workflow) for the first install.
+
+## Gateway box
+
+A client file with `role: gateway` describes the **hub-mcp** LXC: the MCP
+gateway that lets Duet, Daniel's cloud assistant, see and move his hub tasks
+(ticket-board's `docs/duet.md`). It is the only box with a door to the
+internet, so it holds as little as possible: no database credentials, no SSH
+keys, no Claude, no repos. It calls one family of hub routes (`/api/duet`)
+over the tailnet with a token that opens nothing else, and every call there
+also needs a grant Daniel gave with his passkey.
+
+```yaml
+role: gateway
+hostname: hub-mcp
+gateway:
+  public_url: https://mcp.example.com
+  hub_url: https://tk-hub.example.ts.net
+  hub_ip: 100.64.0.10
+  redirect_uris: [https://duet.example.com/oauth/callback]
+```
+
+- **What it gets.** `devbox bootstrap` installs only `git openssh curl sudo
+  jq go-yq less uv tailscale cloudflared`; a gateway client may not set what
+  a hub may not.
+- **hub-mcp.** Its code reaches `/opt/ticket-board` as a hub's does (pushed,
+  never pulled; the same `tk-deploy` shell), and sync runs ticket-board's
+  `install.sh gateway`: a venv, and the `hub-mcp` system unit on
+  `127.0.0.1:8765`, as its own user, with `ProtectSystem=strict`, no
+  capabilities and a syscall filter. Sync also writes
+  `/etc/hub-mcp/hub-mcp.env` from the `gateway:` block (no secrets) and pins
+  the hub's name to `hub_ip` in `/etc/hosts` (boxes take no MagicDNS).
+- **Logins.** `devbox login` joins the tailnet as **`tag:duet-gateway`**,
+  then asks for two pastes, stored as root, mode 600: the gateway's hub
+  token (`/etc/hub-mcp/hub-token`, handed to the unit with `LoadCredential`)
+  and the Cloudflare tunnel's token (`/etc/hub-mcp/tunnel.env`). Neither is
+  ever in the repo, a unit file or a process listing.
+- **The tunnel.** `hub-mcp-tunnel.service` runs `cloudflared tunnel run`
+  (outbound only, its own dynamic user) once its token is stored. Its routes
+  are set in the Cloudflare dashboard (below).
+- **Resources.** `gateway_resources`: 512 MB, 1 core, a 4 GB disk, CPU
+  weight 50. No backups needed: it holds no state but Duet's registration
+  when `dcr: true`.
+- **Kill switch.** On tk-hub, `hub-server duet revoke` ends every grant and
+  deletes the gateway's token; `systemctl stop hub-mcp-tunnel` on the box
+  takes it off the internet.
+
+**Tailnet policy.** Merge into the policy from [Tailscale ACL](#tailscale-acl):
+
+```jsonc
+{
+  "tagOwners": { "tag:duet-gateway": ["<you>"] },
+  "grants": [
+    // hub-mcp calls the hub's HTTPS port, and nothing else on the tailnet.
+    { "src": ["tag:duet-gateway"], "dst": ["tag:tk-hub"], "ip": ["tcp:443"] },
+    // Deploys, as to the hub.
+    { "src": ["tag:runner"], "dst": ["tag:duet-gateway"], "ip": ["tcp:22"] }
+  ],
+  "ssh": [
+    { "action": "accept", "src": ["<you>"], "dst": ["tag:duet-gateway"], "users": ["daniel"] },
+    { "action": "accept", "src": ["tag:runner"], "dst": ["tag:duet-gateway"], "users": ["tk-deploy"] }
+  ]
+}
+```
+
+Nothing grants another tag to `tag:duet-gateway` but SSH as above: the
+gateway reaches the hub, and only the hub.
+
+### Setup checklist (Daniel, once)
+
+Nothing here is done by an agent; each step is yours.
+
+1. **VLAN.** Make a VLAN for the gateway alone (e.g. VLAN 60), on the bridge
+   the LXC will use, with DHCP or a static address and DNS.
+2. **Proxmox firewall on the LXC** (Datacenter and the guest's Firewall on,
+   input policy DROP, output policy DROP), outbound rules only:
+   - DNS (udp/tcp 53) to your resolver;
+   - Tailscale: udp 41641 and tcp 443 out, udp 3478 (STUN);
+   - Cloudflare Tunnel: tcp 443 and udp/tcp 7844 to the internet;
+   - pacman mirrors: tcp 443 (or open it only while you run `devbox sync`);
+   - **drop** everything to your LAN ranges (10/8, 172.16/12, 192.168/16)
+     except the resolver. tk-hub is reached over the tailnet (WireGuard),
+     never the LAN.
+3. **Box file.** Add `hub-mcp.yaml` with `role: gateway` and the `gateway:`
+   block to devbox-clients (the hub's tailnet IP: `tailscale ip -4` on
+   tk-hub), set `host:` to the Proxmox host and the network to the VLAN;
+   `bin/devbox-create hub-mcp`.
+4. **Tailnet policy.** Apply the block above in the Tailscale admin console.
+5. **Hub config.** In `/etc/tk-hub/hub.env` on tk-hub set
+   `TK_HUB_DUET_CLIENT_ID`, `TK_HUB_DUET_REDIRECT_URIS`, `TK_HUB_DUET_ISSUER`
+   (the gateway's public URL) and `TK_HUB_DUET_CONFIRM_UNTIL` (go-live + 7
+   days), then `install.sh hub` (ticket-board `docs/duet.md`).
+6. **Hub token.** On tk-hub: `hub-server token add hub-mcp --kind duet`
+   (printed once).
+7. **Cloudflare Tunnel.** Zero Trust, Networks, Tunnels: create a tunnel
+   (cloudflared), copy its token. Public hostname `mcp.<your domain>`,
+   service `http://127.0.0.1:8765`, with path rules so only these reach it:
+   `^/(mcp|authorize|token|register|revoke)$` and `^/\.well-known/`; add a
+   catch-all `http_status:404` last.
+8. **Cloudflare Access.** An Access application on `mcp.<your
+   domain>/authorize` only, allowing your identity (the browser step).
+   Leave `/mcp`, `/token`, `/register`, `/revoke` and `/.well-known` out of
+   Access: Duet can't answer an Access login there, and OAuth guards them.
+   Optional: a WAF rule allowing those paths only from Duet's published
+   egress IP ranges.
+9. **Login.** `ssh hub-mcp`, `devbox login` (Tailscale, then paste the two
+   tokens), `devbox sync`.
+10. **First deploy.** Push ticket-board's `main` to the box as the hub gets
+    it (the deploy workflow, once it names the gateway, or by hand from your
+    machine: `git push tk-deploy@hub-mcp:/opt/ticket-board main`, then
+    `ssh tk-deploy@hub-mcp install`).
+11. **Check.** `devbox doctor` on the box (hub-mcp and the tunnel up);
+    `curl https://mcp.<your domain>/.well-known/oauth-authorization-server`
+    answers; `curl https://mcp.<your domain>/anything` is 404; from the box,
+    `nc -zv <a LAN address> 22` fails.
+12. **Connect Duet.** Add `https://mcp.<your domain>/mcp` as a remote MCP
+    server in Duet, sign in, and allow with your passkey on the hub's page.
 
 ## The Proxmox host
 

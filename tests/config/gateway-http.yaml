@@ -1,0 +1,7 @@
+# expect: gateway.hub_url: must be the hub's https tailnet URL
+role: gateway
+hostname: hub-mcp
+gateway:
+  public_url: https://mcp.example.com
+  hub_url: http://tk-hub.example.ts.net
+  redirect_uris: [https://duet.example.com/oauth/callback]

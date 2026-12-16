@@ -4,8 +4,9 @@
 # `hostname` has no entry here: it defaults to dev-<client>.
 
 # What the box is for: devbox (a developer's box), runner (a locked-down
-# box for CI runners, without the developer tooling or credentials) or hub
-# (the tk-hub LXC: ticket-board's hub server behind tailscale serve).
+# box for CI runners, without the developer tooling or credentials), hub
+# (the tk-hub LXC: ticket-board's hub server behind tailscale serve) or
+# gateway (the hub-mcp LXC: Duet's MCP gateway behind a Cloudflare Tunnel).
 role: devbox
 
 # Proxmox host the box runs on, as its ssh name; empty means $DEVBOX_HOST.
@@ -48,6 +49,23 @@ hub_resources:
   disk: 12G          # venv, node_modules, the database
   cpuunits: 50       # half a default guest's CPU weight
   onboot: true
+
+# The resources of a role: gateway box, in place of `resources` (its client's
+# own resources: still win key by key): hub-mcp and cloudflared, two small
+# processes. Set here only.
+gateway_resources:
+  memory_mb: 512
+  swap_mb: 256
+  cores: 1
+  disk: 4G           # the venv and the checkout
+  cpuunits: 50
+  onboot: true
+
+# A role: gateway box's hub-mcp (ticket-board docs/duet.md): its client file
+# sets public_url, hub_url and redirect_uris; allowed only on a gateway.
+gateway:
+  client_id: duet    # Duet's OAuth client id, as the hub's TK_HUB_DUET_CLIENT_ID
+  dcr: false         # true: Duet may register itself (its redirect URIs still checked)
 
 # A role: runner box's dispatcher (bin/devbox-runner-dispatch): its client
 # file sets runners.org and runners.labels; allowed only on a runner.

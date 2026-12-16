@@ -55,6 +55,19 @@ HUB_DEPLOY_USER=tk-deploy
 HUB_DEPLOY_BIN=/usr/local/libexec/devbox-hub-deploy
 HUB_DEPLOY_SUDOERS=/etc/sudoers.d/devbox-hub-deploy
 
+# A gateway box (ticket-board docs/duet.md): hub-mcp, Duet's MCP gateway, and
+# cloudflared publishing it. Its code reaches HUB_DIR as a hub's does (pushed
+# over Tailscale SSH as HUB_DEPLOY_USER, never pulled), and install.sh gateway
+# installs it. No Docker, mise tools or developer tooling.
+GATEWAY_PACKAGES=(git openssh curl sudo jq go-yq less uv tailscale cloudflared)
+GATEWAY_TAILSCALE_TAG=tag:duet-gateway
+GATEWAY_ETC=/etc/hub-mcp
+GATEWAY_ENV="$GATEWAY_ETC/hub-mcp.env"
+GATEWAY_TOKEN="$GATEWAY_ETC/hub-token"
+# The Cloudflare tunnel's token, as TUNNEL_TOKEN= for its unit (root, 600).
+GATEWAY_TUNNEL_ENV="$GATEWAY_ETC/tunnel.env"
+GATEWAY_TUNNEL_UNIT=hub-mcp-tunnel.service
+
 # mise tools every box gets, kept in the system config so the client's tools:
 # list (the user config) can't drop them.
 BASE_TOOLS='# Written by devbox (bootstrap and sync): tools every devbox gets.
@@ -346,6 +359,14 @@ is deployed and tailscale is up, runs its install.sh hub as $USER_NAME (hub serv
 unit, tailscale serve on HTTPS); login asks only for tailscale
 ($HUB_TAILSCALE_TAG); update does what sync does for tk-hub. finish doesn't
 apply.
+
+On a role: gateway box (ticket-board docs/duet.md), bootstrap installs only
+base packages (uv, tailscale, cloudflared); sync pins the hub's name to its
+tailnet IP, writes $GATEWAY_ENV from the gateway: block and the tunnel's unit,
+makes $HUB_DIR a push target like a hub's and, once the hub token is stored
+and something is deployed, runs its install.sh gateway; login asks for
+tailscale ($GATEWAY_TAILSCALE_TAG), hub-mcp's duet token and the tunnel's
+token, stored as root (600); update does what sync does. finish doesn't apply.
 EOF
 }
 
@@ -475,6 +496,7 @@ base_packages() {
   case $1 in
     runner) base=("${RUNNER_PACKAGES[@]}") ;;
     hub) base=("${HUB_PACKAGES[@]}") ;;
+    gateway) base=("${GATEWAY_PACKAGES[@]}") ;;
   esac
   mapfile -t missing < <(pacman -T -- "${base[@]}" || true)
   if ((${#missing[@]})); then
@@ -501,6 +523,7 @@ sync_packages() {
   case $(box_role "$config") in
     runner) base=("${RUNNER_PACKAGES[@]}") ;;
     hub) base=("${HUB_PACKAGES[@]}") ;;
+    gateway) base=("${GATEWAY_PACKAGES[@]}") ;;
   esac
 
   if ((${#wanted[@]})); then
@@ -908,7 +931,9 @@ runner_update() {
 # serve, and changes nothing when nothing changed). Until the first deploy
 # there is nothing to install. A first install takes the hub's https name
 # from tailscale, so until devbox login has joined the tailnet it waits.
+# $1: the install.sh role to run, hub (default) or gateway.
 hub_tk() {
+  local role="${1:-hub}"
   if [[ ! -d $HUB_DIR/.git ]]; then
     install -d -o "$USER_NAME" -g "$USER_NAME" "$HUB_DIR"
     as_user git init -q -b main "$HUB_DIR"
@@ -934,7 +959,94 @@ hub_tk() {
     say "hub: tailscale is not up; install.sh hub waits for devbox login, then devbox sync"
     return
   fi
-  as_user "$HUB_DIR/install.sh" hub || die "hub: $HUB_DIR/install.sh hub failed (above)"
+  as_user "$HUB_DIR/install.sh" "$role" || die "$role: $HUB_DIR/install.sh $role failed (above)"
+}
+
+# A gateway box's settings, as root: the hub's name pinned to its tailnet IP
+# (the box takes no MagicDNS), hub-mcp's env file from the config's gateway
+# block (no secrets), and the tunnel's unit, started once its token is
+# stored. The tokens themselves come from devbox login. Returns 1 while the
+# hub token is missing, so hub-mcp isn't installed yet.
+gateway_setup() {
+  local config="$1" host ip env unit
+  IFS=$'\t' read -r host ip < <(jq -r '.gateway | [(.hub_url | sub("^https://"; "") | sub("[:/].*$"; "")), .hub_ip] | @tsv' <<<"$config")
+  if ! grep -qxF "$ip $host # devbox gateway" /etc/hosts; then
+    sed -i '/ # devbox gateway$/d' /etc/hosts
+    printf '%s %s # devbox gateway\n' "$ip" "$host" >>/etc/hosts
+    say "gateway: /etc/hosts pins $host to $ip"
+  fi
+  env="$(jq -r '.gateway | "HUB_MCP_HUB_URL=\(.hub_url | sub("/$"; ""))",
+    "HUB_MCP_PUBLIC_URL=\(.public_url | sub("/$"; ""))",
+    "HUB_MCP_CLIENT_ID=\(.client_id)",
+    "HUB_MCP_REDIRECT_URIS=\(.redirect_uris | join(","))",
+    "HUB_MCP_DCR=\(if .dcr then 1 else 0 end)"' <<<"$config")"
+  install -d -m 750 "$GATEWAY_ETC"
+  if write_if_changed "$GATEWAY_ENV" "$env" 640; then
+    say "gateway: wrote $GATEWAY_ENV"
+  fi
+  # cloudflared, outbound only; its routes (host name and paths) are set in
+  # the Cloudflare dashboard (README.md, Gateway box). Its own sandbox: no
+  # files but its token, no capabilities.
+  unit="[Unit]
+Description=Cloudflare Tunnel publishing hub-mcp (ticket-board docs/duet.md)
+Wants=network-online.target
+After=network-online.target hub-mcp.service
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=$GATEWAY_TUNNEL_ENV
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target"
+  if write_if_changed "/etc/systemd/system/$GATEWAY_TUNNEL_UNIT" "$unit" 644; then
+    systemctl daemon-reload
+    say "gateway: wrote $GATEWAY_TUNNEL_UNIT"
+  fi
+  if [[ -s $GATEWAY_TUNNEL_ENV ]]; then
+    systemctl enable -q --now "$GATEWAY_TUNNEL_UNIT"
+  else
+    say "gateway: no tunnel token yet; devbox login asks for it"
+  fi
+  if [[ ! -s $GATEWAY_TOKEN ]]; then
+    say "gateway: no hub token yet; devbox login asks for it, then devbox sync installs hub-mcp"
+    return 1
+  fi
+}
+
+# Asks for a secret (hidden) and stores it as root in file $1 (mode 600),
+# laid out by printf format $2; an empty answer keeps what is there.
+gateway_secret() {
+  local file="$1" format="$2" prompt="$3" value
+  if sudo test -s "$file"; then
+    say "$prompt: already stored in $file (delete it and log in again to replace it)"
+    return
+  fi
+  read -rsp "devbox: $prompt (hidden, Enter to skip): " value
+  echo >&2
+  [[ -n $value ]] || { say "$prompt: skipped"; return; }
+  # shellcheck disable=SC2059 # the format is ours
+  printf "$format\n" "$value" | sudo install -D -m 600 /dev/stdin "$file"
+  say "$prompt: stored in $file (root, 600)"
+}
+
+# A gateway box's login: tailscale as GATEWAY_TAILSCALE_TAG, then hub-mcp's
+# duet token (minted on tk-hub) and the Cloudflare tunnel's token.
+gateway_login() {
+  tailscale_join "$GATEWAY_TAILSCALE_TAG"
+  gateway_secret "$GATEWAY_TOKEN" '%s' "hub-mcp's duet token (hub-server token add hub-mcp --kind duet)"
+  gateway_secret "$GATEWAY_TUNNEL_ENV" 'TUNNEL_TOKEN=%s' "the Cloudflare tunnel's token"
+  say "logged in (gateway box: no finish); next: devbox sync, which installs hub-mcp and starts the tunnel"
 }
 
 # The hub's deploy user, as root: HUB_DEPLOY_USER, a system user with
@@ -1441,6 +1553,18 @@ doctor_services() {
       doctor_line ok "tk-hub is running"
     else
       doctor_line fail "tk-hub isn't running, so the hub is down"
+    fi
+  fi
+  if [[ $1 == gateway ]]; then
+    if systemctl is-active -q hub-mcp.service; then
+      doctor_line ok "hub-mcp is running"
+    else
+      doctor_line fail "hub-mcp isn't running, so Duet can't reach the hub"
+    fi
+    if systemctl is-active -q "$GATEWAY_TUNNEL_UNIT"; then
+      doctor_line ok "the Cloudflare tunnel is up"
+    else
+      doctor_line fail "the Cloudflare tunnel isn't running, so Duet can't reach hub-mcp"
     fi
   fi
   if command -v docker >/dev/null; then
@@ -2089,6 +2213,11 @@ sync() {
     say "synced (hub box)"
     return
   fi
+  if [[ $role == gateway ]]; then
+    if gateway_setup "$config"; then hub_tk gateway; fi
+    say "synced (gateway box)"
+    return
+  fi
   sync_tools "$config"
   run_link
   # Before the repos, so a failed clone doesn't hold back an identity change.
@@ -2302,6 +2431,7 @@ login() {
   case $(box_role "$config") in
     runner) runner_login "$config"; return ;;
     hub) hub_login; return ;;
+    gateway) gateway_login; return ;;
   esac
   account="$(jq -r .claude_account <<<"$config")"
   scopes="$(IFS=,; echo "${GH_SCOPES[*]}")"
@@ -2689,7 +2819,7 @@ finish() {
   local config title skill repo id
   config="$(stored_config)" || exit 1
   case $(box_role "$config") in
-    runner | hub) die "a $(box_role "$config") box has no finish: devbox login is its last step" ;;
+    runner | hub | gateway) die "a $(box_role "$config") box has no finish: devbox login is its last step" ;;
   esac
   title="$(jq -r .hostname <<<"$config")" # dev-<client> unless the client file sets one
   gh_logged_in || die "gh is not logged in: run devbox login first"
@@ -3710,9 +3840,9 @@ bootstrap() {
     say "tailscale: no systemd, tailscaled not started"
   fi
 
-  if [[ $role == hub ]]; then
-    # No Docker, Claude, mise tools or dotfiles: tk-hub comes with the sync
-    # (its install waits for devbox login to join the tailnet).
+  if [[ $role == hub || $role == gateway ]]; then
+    # No Docker, Claude, mise tools or dotfiles: tk-hub (hub-mcp) comes with
+    # the sync (its install waits for devbox login to join the tailnet).
     sync
     return
   fi
@@ -3776,6 +3906,12 @@ main() {
         ((EUID == 0)) || exec sudo "$0" "${args[@]}"
         hub_tk
         say "updated (hub box)"
+        return
+        ;;
+      gateway)
+        ((EUID == 0)) || exec sudo "$0" "${args[@]}"
+        if gateway_setup "$config"; then hub_tk gateway; fi
+        say "updated (gateway box)"
         return
         ;;
     esac
