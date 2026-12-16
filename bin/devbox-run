@@ -11,7 +11,7 @@
 #                    [--agent [--account <name>]] -- <command> [args...]
 #   devbox-run status [<name>...] [--pr] [--json]
 #   devbox-run log <name> [--lines N] [--transcript]
-#   devbox-run say <name> [--force] <text...>|-
+#   devbox-run say <name> [--force] [--cancel-ask] <text...>|-
 #   devbox-run keys <name> <tmux key>...
 #   devbox-run resume <name> [--note <text>] | --all
 #   devbox-run stop <name>
@@ -30,7 +30,9 @@
 # A claude session also gets hooks (through --settings) that write what only
 # claude knows into the state directory: its current session id and
 # transcript (SessionStart, so /clear and resumes are followed), whether a turn
-# is under way (UserPromptSubmit/Stop) and its last notification.
+# is under way (UserPromptSubmit/Stop), its last notification and the
+# questions of an AskUserQuestion dialog it waits at (PreToolUse/PostToolUse;
+# status reports them as `ask`, with dialog "question").
 #
 # With --agent, claude runs as the box's agent user (devboxes agent_user: the
 # root-owned wrapper tk-agent-claude, through sudo), in a worktree the caller
@@ -41,7 +43,8 @@
 #
 # Exit codes: 1 failure, 2 usage, 3 no such session, 4 already running (start
 # prints its status anyway), 5 not deliverable (say into a dead pane or one
-# showing a dialog, or a message left waiting at a dialog it raised), 6 a hook
+# showing a dialog, a question dialog included unless --cancel-ask, or a
+# message left waiting at a dialog it raised), 6 a hook
 # dropped the message (claude's "Prompt dropped by a hook", cache-tax's "not
 # sent" among them): it never reached the conversation.
 set -euo pipefail
@@ -189,6 +192,19 @@ hook_json() {
   echo null
 }
 
+# The question session $1 waits at (an AskUserQuestion dialog), as its
+# PreToolUse hook saved it ({tool_use_id, questions, at}), or nothing: none
+# saved, or transcript $2 already holds the call, which claude writes only once
+# the dialog is answered or cancelled.
+ask_pending() {
+  local ask id
+  ask="$(hook_json "$1" ask.json)"
+  id="$(jq -r 'if type == "object" and (.questions | type) == "array" and (.questions | length) > 0 then .tool_use_id // empty else empty end' <<<"$ask" 2>/dev/null)" || id=""
+  [[ -n $id ]] || return 0
+  [[ -n ${2:-} && -f $2 ]] && grep -qF -- "\"$id\"" "$2" && return 0
+  printf '%s' "$ask"
+}
+
 # Session $1's current claude session id: the SessionStart hook's (it follows
 # /clear and resumes), else the one it started with.
 sid_of() {
@@ -253,14 +269,21 @@ hook_settings() {
   local h="$1" ev c sl
   local -A cmds=(
     [SessionStart]="jq -c '{session_id, transcript_path, source, at: (now | todate)}' > $(printf %q "$h/session.json")"
-    [UserPromptSubmit]="cat >/dev/null; jq -nc '{turn: \"working\", at: (now | todate)}' > $(printf %q "$h/turn.json"); : > $(printf %q "$h/notice.json")"
+    [UserPromptSubmit]="cat >/dev/null; jq -nc '{turn: \"working\", at: (now | todate)}' > $(printf %q "$h/turn.json"); : > $(printf %q "$h/notice.json"); : > $(printf %q "$h/ask.json")"
     [Stop]="cat >/dev/null; jq -nc '{turn: \"done\", at: (now | todate)}' > $(printf %q "$h/turn.json")"
     [Notification]="jq -c '{message: (.message // \"\"), at: (now | todate)}' > $(printf %q "$h/notice.json")"
+    [PreToolUse]="jq -c '{tool_use_id, questions: (.tool_input.questions // []), at: (now | todate)}' > $(printf %q "$h/ask.json")"
+    [PostToolUse]="cat >/dev/null; : > $(printf %q "$h/ask.json")"
   )
+  # Only the question dialog's tool: claude writes an AskUserQuestion call to
+  # the transcript once it is answered, so ask.json is the one place a
+  # question still waiting can be read.
+  local -A matchers=([PreToolUse]=AskUserQuestion [PostToolUse]=AskUserQuestion)
   sl="in=\$(cat); printf '%s' \"\$in\" | jq -c '{model: (.model // null), rate_limits: (.rate_limits // null), at: (now | todate)}' > $(printf %q "$h/status.json") 2>/dev/null; printf '%s' \"\$in\" | jq -r '[.model.display_name // \"claude\"] + ([[\"5h\", .rate_limits.five_hour.used_percentage], [\"wk\", .rate_limits.seven_day.used_percentage]] | map(select(.[1] != null) | \"\\(.[0]) \\(.[1] | floor)%\")) | join(\" · \")' 2>/dev/null || echo claude"
   for ev in "${!cmds[@]}"; do
     c="{ ${cmds[$ev]}; } >/dev/null 2>&1 || true"
-    jq -n --arg ev "$ev" --arg c "$c" '{($ev): [{hooks: [{type: "command", command: $c, timeout: 10}]}]}'
+    jq -n --arg ev "$ev" --arg c "$c" --arg m "${matchers[$ev]:-}" \
+      '{($ev): [(if $m == "" then {} else {matcher: $m} end) + {hooks: [{type: "command", command: $c, timeout: 10}]}]}'
   done | jq -s --arg c "$sl" '{hooks: add, statusLine: {type: "command", command: $c}}'
 }
 
@@ -357,7 +380,7 @@ reset_hook_files() {
   local name="$1" h group="" f
   h="$(hdir "$name")"
   group="$(meta "$name" | jq -r '.agent.group // empty')"
-  for f in session.json turn.json notice.json status.json; do
+  for f in session.json turn.json notice.json status.json ask.json; do
     : >"$h/$f"
     if [[ -n $group ]]; then chgrp "$group" "$h/$f" && chmod 660 "$h/$f"; else chmod 600 "$h/$f"; fi
   done
@@ -620,7 +643,7 @@ cmd_start() {
     envs+=("CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR")
   fi
 
-  rm -f "$d/prompt" "$d/note" "$d/pr.json" "$d/exit.json" "$d/session.json" "$d/turn.json" "$d/notice.json"
+  rm -f "$d/prompt" "$d/note" "$d/pr.json" "$d/exit.json" "$d/session.json" "$d/turn.json" "$d/notice.json" "$d/ask.json"
   if [[ -n $prompt_file ]]; then
     cp -- "$prompt_file" "$d/prompt"
   elif [[ -n $prompt ]]; then
@@ -723,10 +746,13 @@ cmd_resume() {
 
 # The race this avoids: the pane must exist and run before the paste.
 cmd_say() {
-  local name="${1:-}" text force="" dialog i
+  local name="${1:-}" text force="" cancel="" dialog i
   [[ -n $name ]] || fail 2 "say: no name"
   shift
-  [[ ${1:-} == --force ]] && { force=1; shift; }
+  while [[ ${1:-} == --force || ${1:-} == --cancel-ask ]]; do
+    [[ $1 == --force ]] && force=1 || cancel=1
+    shift
+  done
   need_session "$name"
   alive "$name" || fail 5 "$name isn't running (resume it first)"
   # The first prompt goes in before anything said: wait up to 30 s for it,
@@ -748,6 +774,20 @@ cmd_say() {
   fi
   dialog="$(pane_dialog "$name")"
   [[ -z $dialog || -n $force ]] || fail 5 "$name shows a $dialog dialog; answer it (devbox-run keys, attach) or say --force"
+  # A question dialog takes typing as its answer: the message would end up
+  # there, never in the conversation. --cancel-ask (the developer's own reply,
+  # from the hub) closes it with Escape first, so the message answers it.
+  local str
+  str="$(transcript "$name" "$(sid_of "$name")")"
+  if [[ -z $force && -n $(ask_pending "$name" "$str") ]]; then
+    [[ -n $cancel ]] || fail 5 "$name shows a question dialog; answer it (devbox-run keys, attach) or say --cancel-ask"
+    tm send-keys -t "=$name:" Escape
+    for ((i = 0; i < 40; i++)); do
+      sleep 0.25
+      [[ -z $(ask_pending "$name" "$str") ]] && break
+    done
+    [[ -z $(ask_pending "$name" "$str") ]] || fail 5 "$name: its question dialog did not close; answer it (devbox-run keys, attach)"
+  fi
   if [[ ${1:-} == - && $# == 1 ]]; then
     text="$(cat)"
   else
@@ -951,8 +991,12 @@ session_json() {
       | if .type == "assistant" and ([.message.content[]? | select(.type == "tool_use")] | length) == 0
         then "assistant_done" else "working" end' 2>/dev/null || true)"
   fi
-  local dialog=""
-  [[ $alive == true ]] && dialog="$(pane_dialog "$name")"
+  local dialog="" ask=""
+  if [[ $alive == true ]]; then
+    dialog="$(pane_dialog "$name")"
+    ask="$(ask_pending "$name" "$tr")"
+    [[ -n $dialog || -z $ask ]] || dialog=question
+  fi
   git="$(git_json "$(jq -r .dir <<<"$m")" "$(jq -r '.base // empty' <<<"$m")")"
   if [[ -n $with_pr ]]; then
     local branch
@@ -964,6 +1008,7 @@ session_json() {
     --arg last_turn "$last_turn" --argjson git "$git" --argjson pr "$pr" --arg with_pr "$with_pr" \
     --argjson exit "$(cat "$d/exit.json" 2>/dev/null || echo '{}')" \
     --argjson notice "$(hook_json "$name" notice.json)" --arg dialog "$dialog" --arg sid "$sid" \
+    --argjson ask "${ask:-null}" \
     --argjson sl "$(hook_json "$name" status.json)" \
     --argjson run "$(jq -Rs 'split("\u0000")[:-1]' "$d/cmd.run" 2>/dev/null || echo null)" \
     --argjson pending "$([[ -f $d/pending ]] && echo true || echo false)" \
@@ -978,6 +1023,7 @@ session_json() {
       session_id: ($sid | if . == "" then null else . end), transcript: ($tr | if . == "" then null else . end), transcript_at: ($tr_at | if . == "" then null else . end),
       prompt_pending: $pending,
       last_turn: ($last_turn | if . == "" then null else . end), dialog: ($dialog | if . == "" then null else . end),
+      ask: $ask,
       notice: $notice,
       model: ($sl.model // null | if type == "object" and (.id | type) == "string" then {id, name: (.display_name // null)} else null end),
       rate_limits: ($sl.rate_limits // null | if type == "object" then . else null end),

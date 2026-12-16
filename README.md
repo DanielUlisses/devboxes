@@ -1754,7 +1754,9 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   resume doesn't send it again. A claude command gets `--session-id <uuid>`
   (unless it names one) and `--settings` with the runner's hooks, which write
   the current session id and transcript (following `/clear`), whether a turn
-  is under way and claude's last notification into the session's directory,
+  is under way, claude's last notification and the questions of an
+  AskUserQuestion dialog it waits at (`ask.json`, from a PreToolUse hook on
+  that tool only) into the session's directory,
   plus a `statusLine` that records the model and the plan's rate limits
   claude hands it (and shows them as the pane's status line).
 - `status` reports per session: `alive`, `state` (`running`, `exited` with its
@@ -1762,7 +1764,10 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   without an exit, as after a reboot), `last_turn` (`assistant_done` when
   claude waits at its prompt, `working`), `dialog` (`trust`, `permission`,
   `limit`, `hook` for a prompt hook asking first, as cache-tax's "Send it
-  anyway?", read off the pane), `notice`, `model` (`{id, name}`, as the
+  anyway?", read off the pane, `question` for an AskUserQuestion dialog),
+  `ask` (that dialog's `{tool_use_id, questions, at}`: claude writes the call
+  to the transcript only once it is answered or cancelled, so this is the one
+  place a waiting question can be read), `notice`, `model` (`{id, name}`, as the
   status line last saw it), `rate_limits` (`five_hour`/`seven_day`:
   `used_percentage`, `resets_at`) with `status_at`, the transcript, and `git` (branch,
   head, base, ahead/behind, dirty, upstream, pushed). In `command`, an argument
@@ -1773,7 +1778,11 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   request from `gh` (github.com or the remote's Enterprise host) or `az`,
   cached 60 s.
 - `say` pastes the text as one bracketed paste and presses Enter; it refuses
-  (exit 5) a dead pane or one showing a dialog. For a claude session it then
+  (exit 5) a dead pane or one showing a dialog. Text typed into a question
+  dialog would become its answer, so `say` refuses that too, unless
+  `--cancel-ask`: Escape closes the dialog (claude records it as declined)
+  and the message goes in as the reply, the hub's way when Daniel answers in
+  a chat. For a claude session it then
   watches the transcript and the pane for up to 5 s (`SAY_CHECK_S`): a hook
   that dropped the message ("Prompt dropped by a hook") is exit 6, and a
   dialog the message raised (a hook asking before the turn) is exit 5, since

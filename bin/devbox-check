@@ -334,6 +334,28 @@ check_run() {
   "$r" say w6 more 2>/dev/null && code=0 || code=$?
   expect_code 5 "$code" "run/say refuses to type into a hook's dialog (5)"
   "$r" stop w6 >/dev/null 2>&1 || true
+  mkdir -p "$dir/question"
+  "$r" start w7 --dir "$dir/question" -- "$fake" >/dev/null
+  wait_for w7 "fake claude" || true
+  "$r" say w7 ask >/dev/null 2>&1 || true
+  wait_for w7 "Pick a color" || true
+  expect_status w7 '[.dialog, .ask.questions[0].header] | join(" ")' "question Color" "run/status reports a question dialog and its questions"
+  "$r" say w7 typed 2>/dev/null && code=0 || code=$?
+  expect_code 5 "$code" "run/say refuses to type into a question dialog (5)"
+  "$r" say w7 --cancel-ask my words 2>/dev/null && code=0 || code=$?
+  expect_code 0 "$code" "run/say --cancel-ask closes the question dialog and sends"
+  if wait_for w7 "asked: cancelled" && wait_for w7 "got: my words"; then
+    pass "run/say --cancel-ask's message reaches the conversation"
+  else
+    fail "run/say --cancel-ask's message reaches the conversation" "pane shows" "$("$r" log w7 2>&1)"
+  fi
+  expect_status w7 '[.dialog, .ask] | tostring' '[null,null]' "run/status drops a question once it is closed"
+  "$r" say w7 ask >/dev/null 2>&1 || true
+  wait_for w7 "Pick a color" || true
+  "$r" keys w7 1
+  wait_for w7 "asked: answered 1" || true
+  expect_status w7 '.ask' null "run/status drops a question once it is answered"
+  "$r" stop w7 >/dev/null 2>&1 || true
 
   "$r" start w1 --dir "$dir" -- "$fake" >/dev/null 2>&1 && code=0 || code=$?
   expect_code 4 "$code" "run/start refuses a running name (4)"
