@@ -1776,7 +1776,11 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   output past a pipe's 64 KiB left its timed-out `jq` blocked, holding the
   caller's pipes. `meta.json` and `cmd.run` keep it whole. `--pr` adds the pull
   request from `gh` (github.com or the remote's Enterprise host) or `az`,
-  cached 60 s.
+  cached 60 s, an error too. A host that can't be reached (no network, no DNS,
+  a timeout) is left alone by every session on the box: 1 minute, then 2, 4, 8
+  and at most 10, plus up to 20 s of jitter, until it answers
+  (`.forge-wait/<host>.json` in the state directory). Without that, a box
+  offline asked again for every session on every poll.
 - `say` pastes the text as one bracketed paste and presses Enter; it refuses
   (exit 5) a dead pane or one showing a dialog. Text typed into a question
   dialog would become its answer, so `say` refuses that too, unless

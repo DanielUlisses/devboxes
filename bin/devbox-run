@@ -54,6 +54,10 @@ STATE_ROOT="${DEVBOX_RUN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/devbox-run
 SOCKET="${DEVBOX_RUN_SOCKET:-devbox-run}"
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
 PR_CACHE_S=60
+# A forge that can't be reached is left alone this long, doubling per failure
+# up to the maximum, by every session on the box.
+FORGE_WAIT_S=60
+FORGE_WAIT_MAX_S=600
 AGENT_CONF="${DEVBOX_RUN_AGENT_CONF:-/etc/tk-agent.conf}"
 AGENT_WRAPPER=/usr/local/libexec/tk-agent-claude
 # Tests only: a command run in place of `sudo -n -u <agent> $AGENT_WRAPPER`.
@@ -902,11 +906,44 @@ git_json() {
      | with_entries(.value //= null) | .pushed = $pushed'
 }
 
+# Where the wait for forge host $1 is kept: {fails, until}.
+forge_file() { printf '%s/.forge-wait/%s.json' "$STATE_ROOT" "${1//[^A-Za-z0-9.-]/_}"; }
+
+# Whether a forge call that ended with code $1 and output $2 never reached the
+# host (no network, no DNS, a timeout), as opposed to the host refusing it.
+unreachable() {
+  (($1 == 124)) || grep -qiE 'resolve|no such host|name or service not known|temporary failure in name|error connecting to|network is unreachable|no route to host|connection (refused|reset|aborted|timed out)|dial tcp|i/o timeout|max retries exceeded|connectionerror' <<<"$2"
+}
+
+# The wait for host $1 still running at $2, as a message; fails when none is.
+forge_waiting() {
+  local f
+  f="$(forge_file "$1")"
+  [[ -f $f ]] || return 1
+  jq -er --arg h "$1" --argjson now "$2" \
+    'select(.until > $now) | "\($h) unreachable: next try in \(.until - $now)s"' "$f" 2>/dev/null
+}
+
+# Host $1 could not be reached: wait longer than last time. The jitter keeps
+# the boxes from all coming back in the same second.
+forge_wait() {
+  local f fails=0 s
+  f="$(forge_file "$1")"
+  mkdir -p -- "${f%/*}"
+  fails="$(jq -er '.fails | numbers' "$f" 2>/dev/null || echo 0)"
+  fails=$((fails < 10 ? fails + 1 : 10))
+  s=$((FORGE_WAIT_S * (1 << (fails - 1))))
+  ((s <= FORGE_WAIT_MAX_S)) || s=$FORGE_WAIT_MAX_S
+  jq -n --argjson fails "$fails" --argjson until "$(($(date +%s) + s + RANDOM % 20))" \
+    '{fails: $fails, until: $until}' >"$f.$$" && mv -f -- "$f.$$" "$f"
+}
+
 # The forge's pull request for branch $3 in directory $2 of session $1:
 # JSON object, null when there is none, {"error": ...} when the call failed.
-# Cached PR_CACHE_S seconds per branch.
+# Cached PR_CACHE_S seconds per branch, a failure too. When the forge's host
+# can't be reached, every session waits for it (forge_wait).
 pr_json() {
-  local name="$1" dir="$2" branch="$3" cache url host out err now
+  local name="$1" dir="$2" branch="$3" cache url host="" out err now rc=0 waiting
   cache="$(sdir "$name")/pr.json"
   now="$(date +%s)"
   if [[ -f $cache ]] && jq -e --arg b "$branch" --argjson now "$now" --argjson ttl "$PR_CACHE_S" \
@@ -915,11 +952,17 @@ pr_json() {
     return
   fi
   url="$(git -C "$dir" remote get-url origin 2>/dev/null || true)"
+  # github.com, dev.azure.com, or a GitHub Enterprise host named by the remote.
+  [[ -z $url ]] || host="$(sed -E 's#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\3#' <<<"$url")"
+  if [[ -n $host ]] && waiting="$(forge_waiting "$host" "$now")"; then
+    jq -cn --arg e "$waiting" '{error: $e}'
+    return
+  fi
   if [[ -z $url ]]; then
     out=null
   elif [[ $url =~ dev\.azure\.com|visualstudio\.com ]]; then
     if out="$(cd -- "$dir" && timeout 30 az repos pr list --detect true --source-branch "$branch" \
-      --status all --top 1 -o json 2>&1)"; then
+      --status all --top 1 -o json 2>&1)" || { rc=$?; false; }; then
       out="$(jq -c '.[0] // null | if . == null then null else
         {number: .pullRequestId,
          url: "\(.repository.webUrl)/pullrequest/\(.pullRequestId)",
@@ -939,14 +982,14 @@ pr_json() {
       fi
     else
       out="$(jq -cn --arg e "${out:0:300}" '{error: $e}')"
+      # Offline, az asks for a login instead of naming the network.
+      timeout 5 bash -c ': <"/dev/tcp/$1/443"' _ "$host" 2>/dev/null || rc=124
     fi
   else
-    # github.com, or a GitHub Enterprise host named by the remote.
-    host="$(sed -E 's#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\3#' <<<"$url")"
     local -a ghenv=()
     [[ $host == github.com ]] || ghenv=(GH_HOST="$host")
     if out="$(cd -- "$dir" && env "${ghenv[@]}" timeout 30 gh pr view "$branch" \
-      --json number,url,state,isDraft,reviewDecision,mergeable,statusCheckRollup 2>&1)"; then
+      --json number,url,state,isDraft,reviewDecision,mergeable,statusCheckRollup 2>&1)" || { rc=$?; false; }; then
       # checks: each check run or commit status, {n: name, s: ok|pending|bad}.
       out="$(jq -c '{number, url, state: (.state | ascii_downcase), draft: .isDraft,
         mergeable: (.mergeable // "UNKNOWN"),
@@ -962,9 +1005,11 @@ pr_json() {
       out="$(jq -cn --arg e "$err" '{error: $e}')"
     fi
   fi
-  if ! jq -e 'type == "object" and has("error")' <<<"$out" &>/dev/null; then
-    jq -n --arg b "$branch" --argjson at "$now" --argjson pr "$out" '{branch: $b, at: $at, pr: $pr}' >"$cache"
+  if [[ -n $host ]]; then
+    err="$(jq -r 'if type == "object" then .error // empty else empty end' <<<"$out")"
+    if [[ -n $err ]] && unreachable "$rc" "$err"; then forge_wait "$host"; else rm -f -- "$(forge_file "$host")"; fi
   fi
+  jq -n --arg b "$branch" --argjson at "$now" --argjson pr "$out" '{branch: $b, at: $at, pr: $pr}' >"$cache"
   printf '%s\n' "$out"
 }
 

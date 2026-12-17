@@ -416,6 +416,61 @@ check_run() {
   fi
   "$r" stop w5
 
+  # --pr against a forge, through a fake gh that counts its calls.
+  local f
+  mkdir -p "$dir/bin"
+  # shellcheck disable=SC2016 # the fake's own $(cat)
+  printf '#!/bin/sh\necho x >>"%s/gh.calls"\ncat "%s/gh.out"\nexit "$(cat "%s/gh.rc")"\n' "$dir" "$dir" "$dir" >"$dir/bin/gh"
+  chmod +x "$dir/bin/gh"
+  # forge_says <exit code> <output>; pr_calls <session>...: calls gh got for them
+  forge_says() { printf '%s' "$1" >"$dir/gh.rc"; printf '%s\n' "$2" >"$dir/gh.out"; }
+  pr_calls() {
+    local n
+    : >"$dir/gh.calls"
+    for n in "$@"; do PATH="$dir/bin:$PATH" "$r" status "$n" --pr >"$dir/pr.$n"; done
+    wc -l <"$dir/gh.calls"
+  }
+  for f in p1 p2; do
+    git clone -q "$dir/origin" "$dir/$f"
+    git -C "$dir/$f" remote set-url origin https://forge.test/o/r.git
+    "$r" start "$f" --dir "$dir/$f" -- sleep 60 >/dev/null
+  done
+  f="$dir/state/.forge-wait/forge.test.json"
+  forge_says 1 'dial tcp: lookup forge.test: no such host'
+  out="$(pr_calls p1 p2 p1)"
+  if [[ $out == 1 && $(jq -r '.sessions[0].pr.error' "$dir/pr.p2") == "forge.test unreachable: next try in "* && $(jq .fails "$f") == 1 ]]; then
+    pass "run/status --pr: one failed lookup makes every session wait for the host"
+  else
+    fail "run/status --pr: one failed lookup makes every session wait for the host" "$out calls" "$(cat "$dir/pr.p2" "$f" 2>&1)"
+  fi
+  # The wait over (and the cached answer aged): it tries once and waits longer.
+  age() { jq '.until = 0' "$f" >"$f.t" && mv "$f.t" "$f"; rm -f "$dir"/state/p[12]/pr.json; }
+  age
+  out="$(pr_calls p1 p2)"
+  if [[ $out == 1 && $(jq '.fails == 2 and .until - now > 100' "$f") == true ]]; then
+    pass "run/status --pr: a host still down is left alone longer"
+  else
+    fail "run/status --pr: a host still down is left alone longer" "$out calls" "$(cat "$f" 2>&1)"
+  fi
+  age
+  forge_says 1 'no pull requests found for branch "main"'
+  out="$(pr_calls p1 p2)"
+  if [[ $out == 2 && ! -e $f && $(jq '.sessions[0].pr' "$dir/pr.p1") == null ]]; then
+    pass "run/status --pr: an answer ends the wait"
+  else
+    fail "run/status --pr: an answer ends the wait" "$out calls" "$(cat "$dir/pr.p1" "$f" 2>&1)"
+  fi
+  rm -f "$dir"/state/p[12]/pr.json
+  forge_says 1 'HTTP 401: Bad credentials'
+  out="$(pr_calls p1 p1 p2)"
+  if [[ $out == 2 && ! -e $f ]]; then
+    pass "run/status --pr: a refusal is cached per session, without the wait"
+  else
+    fail "run/status --pr: a refusal is cached per session, without the wait" "$out calls" "$(cat "$f" 2>&1)"
+  fi
+  "$r" stop p1
+  "$r" stop p2
+
   "$r" stop w2
   "$r" status w1 >/dev/null
   "$r" resume --all >/dev/null 2>&1
