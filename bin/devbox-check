@@ -452,6 +452,40 @@ check_run() {
 
   "$r" status 99 >/dev/null 2>&1 && code=0 || code=$?
   expect_code 3 "$code" "run/status of an unknown name (3)"
+
+  # --pr against a forge that can't be reached: one call, then a pause.
+  local calls="$dir/gh-calls" bin="$dir/fakebin"
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\necho x >>%q\necho "dial tcp: lookup github.com: no such host" >&2\nexit 1\n' "$calls" >"$bin/gh"
+  chmod +x "$bin/gh"
+  git clone -q "$dir/origin" "$dir/offline"
+  git -C "$dir/offline" remote set-url origin https://github.com/example/offline.git
+  "$r" start p1 --repo "$dir/offline" --branch feat -- bash -c 'sleep 30' >/dev/null
+  local s1 s2
+  s1="$(PATH="$bin:$PATH" DEVBOX_RUN_NET_CHECK=true "$r" status p1 --pr | jq -c '.sessions[0].pr')"
+  s2="$(PATH="$bin:$PATH" DEVBOX_RUN_NET_CHECK=true "$r" status p1 --pr | jq -c '.sessions[0].pr')"
+  if [[ $(grep -c . "$calls") == 1 ]] && jq -e 'has("error")' <<<"$s1" >/dev/null &&
+    jq -e '.paused == true' <<<"$s2" >/dev/null &&
+    jq -e '.fails == 1 and .until > now' "$dir/state/.forge/github.com.json" >/dev/null; then
+    pass "run/--pr pauses a forge host that failed"
+  else
+    fail "run/--pr pauses a forge host that failed" "calls $(grep -c . "$calls")" "$s1 $s2"
+  fi
+  s1="$(PATH="$bin:$PATH" DEVBOX_RUN_NET_CHECK=false "$r" status p1 --pr | jq -c '.sessions[0].pr')"
+  if [[ $(grep -c . "$calls") == 1 ]] && jq -e '.paused == true' <<<"$s1" >/dev/null; then
+    pass "run/--pr asks nothing while paused"
+  else
+    fail "run/--pr asks nothing while paused" "calls $(grep -c . "$calls")" "$s1"
+  fi
+  rm -f "$dir/state/.forge/github.com.json"
+  s1="$(PATH="$bin:$PATH" DEVBOX_RUN_NET_CHECK=false "$r" status p1 --pr | jq -c '.sessions[0].pr')"
+  if [[ $(grep -c . "$calls") == 1 ]] && jq -e '.error | startswith("can'"'"'t resolve")' <<<"$s1" >/dev/null &&
+    [[ -f $dir/state/.forge/github.com.json ]]; then
+    pass "run/--pr checks the name before calling the forge"
+  else
+    fail "run/--pr checks the name before calling the forge" "calls $(grep -c . "$calls")" "$s1"
+  fi
+  "$r" stop p1
 }
 
 for s in "${SECTIONS[@]}"; do
