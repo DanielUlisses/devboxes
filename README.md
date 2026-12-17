@@ -1776,7 +1776,13 @@ devbox-run stop <name> | forget <name> | attach <name> | list
   output past a pipe's 64 KiB left its timed-out `jq` blocked, holding the
   caller's pipes. `meta.json` and `cmd.run` keep it whole. `--pr` adds the pull
   request from `gh` (github.com or the remote's Enterprise host) or `az`,
-  cached 60 s.
+  cached 60 s. A forge host that fails (no DNS, no route, a CLI error) is
+  paused for every session: one name lookup goes first, and after a failure
+  that host is left alone 1 minute, then 2, 4, up to 15 (with jitter), its
+  `pr` reading `{error, paused: true}`, until a call succeeds
+  (`$STATE_ROOT/.forge/<host>.json`). A box that loses its internet then asks
+  DNS about its forges a few times an hour instead of once per session per
+  status call.
 - `say` pastes the text as one bracketed paste and presses Enter; it refuses
   (exit 5) a dead pane or one showing a dialog. Text typed into a question
   dialog would become its answer, so `say` refuses that too, unless

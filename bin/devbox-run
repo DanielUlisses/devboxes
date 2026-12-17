@@ -54,6 +54,16 @@ STATE_ROOT="${DEVBOX_RUN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/devbox-run
 SOCKET="${DEVBOX_RUN_SOCKET:-devbox-run}"
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
 PR_CACHE_S=60
+# A forge host that failed is left alone for a while, per host, so a box that
+# lost its internet asks DNS and the forge once per wait, not once per session
+# per status call (2026-12-10: the boxes' az and gh calls helped flood the
+# house DNS during a day-long fibre outage). The wait doubles from
+# FORGE_BACKOFF_MIN_S up to FORGE_BACKOFF_MAX_S, with jitter, and the first
+# call that succeeds clears it. DEVBOX_RUN_NET_CHECK names the cheap lookup run
+# before the forge's CLI (tests: true).
+FORGE_BACKOFF_MIN_S="${DEVBOX_RUN_FORGE_BACKOFF_MIN_S:-60}"
+FORGE_BACKOFF_MAX_S="${DEVBOX_RUN_FORGE_BACKOFF_MAX_S:-900}"
+read -ra NET_CHECK <<<"${DEVBOX_RUN_NET_CHECK:-getent hosts}"
 AGENT_CONF="${DEVBOX_RUN_AGENT_CONF:-/etc/tk-agent.conf}"
 AGENT_WRAPPER=/usr/local/libexec/tk-agent-claude
 # Tests only: a command run in place of `sudo -n -u <agent> $AGENT_WRAPPER`.
@@ -902,9 +912,43 @@ git_json() {
      | with_entries(.value //= null) | .pushed = $pushed'
 }
 
+# A forge host's backoff file: {fails, until, error}, shared by every status call.
+forge_backoff_file() { printf '%s/.forge/%s.json\n' "$STATE_ROOT" "${1//[^A-Za-z0-9._-]/_}"; }
+
+# Prints {"error": ...} and succeeds while host $1 is backing off.
+forge_paused() {
+  local f now
+  f="$(forge_backoff_file "$1")"
+  [[ -f $f ]] || return 1
+  now="$(date +%s)"
+  jq -ce --argjson now "$now" 'select(.until > $now)
+    | {error: "forge \(.host) unreachable after \(.fails) tries; paused until \(.until | todate): \(.error)", paused: true}' \
+    "$f" 2>/dev/null
+}
+
+# Records a failed call to host $1 (error text $2): the next wait doubles, with jitter.
+forge_failed() {
+  local host="$1" err="$2" f fails=0 wait now i
+  f="$(forge_backoff_file "$host")"
+  mkdir -p "${f%/*}"
+  [[ -f $f ]] && fails="$(jq -r '.fails // 0' "$f" 2>/dev/null || echo 0)"
+  fails=$((fails + 1))
+  wait=$FORGE_BACKOFF_MIN_S
+  for ((i = 1; i < fails && wait < FORGE_BACKOFF_MAX_S; i++)); do wait=$((wait * 2)); done
+  ((wait <= FORGE_BACKOFF_MAX_S)) || wait=$FORGE_BACKOFF_MAX_S
+  # Half the wait plus up to the other half: boxes that lost the line together
+  # don't come back together.
+  wait=$((wait / 2 + RANDOM % (wait / 2 + 1)))
+  now="$(date +%s)"
+  jq -n --arg h "$host" --argjson f "$fails" --argjson u "$((now + wait))" --arg e "${err:0:200}" \
+    '{host: $h, fails: $f, until: $u, error: $e}' >"$f.$$" && mv -f "$f.$$" "$f"
+}
+
+forge_ok() { rm -f -- "$(forge_backoff_file "$1")"; }
+
 # The forge's pull request for branch $3 in directory $2 of session $1:
 # JSON object, null when there is none, {"error": ...} when the call failed.
-# Cached PR_CACHE_S seconds per branch.
+# Cached PR_CACHE_S seconds per branch; a host that failed is paused (forge_failed).
 pr_json() {
   local name="$1" dir="$2" branch="$3" cache url host out err now
   cache="$(sdir "$name")/pr.json"
@@ -915,6 +959,19 @@ pr_json() {
     return
   fi
   url="$(git -C "$dir" remote get-url origin 2>/dev/null || true)"
+  # github.com, dev.azure.com, or a GitHub Enterprise host named by the remote.
+  host="$(sed -E 's#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\3#' <<<"$url")"
+  [[ $url =~ dev\.azure\.com ]] && host=dev.azure.com
+  if [[ -n $url ]] && out="$(forge_paused "$host")"; then
+    printf '%s\n' "$out"
+    return
+  fi
+  if [[ -n $url ]] && ! timeout 5 "${NET_CHECK[@]}" "$host" >/dev/null 2>&1; then
+    # One lookup, not the forge CLI's own retries against a dead line.
+    forge_failed "$host" "can't resolve $host"
+    jq -cn --arg e "can't resolve $host" '{error: $e}'
+    return
+  fi
   if [[ -z $url ]]; then
     out=null
   elif [[ $url =~ dev\.azure\.com|visualstudio\.com ]]; then
@@ -941,8 +998,6 @@ pr_json() {
       out="$(jq -cn --arg e "${out:0:300}" '{error: $e}')"
     fi
   else
-    # github.com, or a GitHub Enterprise host named by the remote.
-    host="$(sed -E 's#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\3#' <<<"$url")"
     local -a ghenv=()
     [[ $host == github.com ]] || ghenv=(GH_HOST="$host")
     if out="$(cd -- "$dir" && env "${ghenv[@]}" timeout 30 gh pr view "$branch" \
@@ -964,6 +1019,9 @@ pr_json() {
   fi
   if ! jq -e 'type == "object" and has("error")' <<<"$out" &>/dev/null; then
     jq -n --arg b "$branch" --argjson at "$now" --argjson pr "$out" '{branch: $b, at: $at, pr: $pr}' >"$cache"
+    [[ -z $url ]] || forge_ok "$host"
+  else
+    forge_failed "$host" "$(jq -r .error <<<"$out")"
   fi
   printf '%s\n' "$out"
 }
