@@ -63,6 +63,8 @@ PR_CACHE_S=60
 # before the forge's CLI (tests: true).
 FORGE_BACKOFF_MIN_S="${DEVBOX_RUN_FORGE_BACKOFF_MIN_S:-60}"
 FORGE_BACKOFF_MAX_S="${DEVBOX_RUN_FORGE_BACKOFF_MAX_S:-900}"
+# What a forge CLI prints when the line is down, not when the forge said no.
+NET_ERRORS='lookup |dial tcp|no such host|name or service not known|temporary failure in name resolution|nameresolutionerror|failed to resolve|i/o timeout|timed out|network is unreachable|no route to host|connection refused|connection reset|max retries exceeded|failed to establish|connectionerror'
 read -ra NET_CHECK <<<"${DEVBOX_RUN_NET_CHECK:-getent hosts}"
 AGENT_CONF="${DEVBOX_RUN_AGENT_CONF:-/etc/tk-agent.conf}"
 AGENT_WRAPPER=/usr/local/libexec/tk-agent-claude
@@ -995,7 +997,7 @@ pr_json() {
              s: ({approved: "ok", running: "pending", queued: "pending"}[.status] // "bad")}]' <<<"$out")"
       fi
     else
-      out="$(jq -cn --arg e "${out:0:300}" '{error: $e}')"
+      out="$(jq -cn --arg e "${out:0:300}" '{error: (if $e == "" then "no answer (timed out)" else $e end)}')"
     fi
   else
     local -a ghenv=()
@@ -1013,14 +1015,16 @@ pr_json() {
     elif [[ $out == *"no pull requests found"* ]]; then
       out=null
     else
-      err="${out:0:300}"
+      err="${out:0:300}"; err="${err:-no answer (timed out)}"
       out="$(jq -cn --arg e "$err" '{error: $e}')"
     fi
   fi
   if ! jq -e 'type == "object" and has("error")' <<<"$out" &>/dev/null; then
     jq -n --arg b "$branch" --argjson at "$now" --argjson pr "$out" '{branch: $b, at: $at, pr: $pr}' >"$cache"
     [[ -z $url ]] || forge_ok "$host"
-  else
+  elif grep -qiE "$NET_ERRORS" <<<"$out"; then
+    # Only a dead line pauses the host: a refusal for one repo (a permission,
+    # a sign-in) stays that session's own error.
     forge_failed "$host" "$(jq -r .error <<<"$out")"
   fi
   printf '%s\n' "$out"
