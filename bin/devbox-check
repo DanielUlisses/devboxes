@@ -485,6 +485,15 @@ check_run() {
   else
     fail "run/--pr checks the name before calling the forge" "calls $(grep -c . "$calls")" "$s1"
   fi
+  # A refusal from the forge (not the line) stays that session's error.
+  rm -f "$dir/state/.forge/github.com.json"
+  printf '#!/usr/bin/env bash\necho x >>%q\necho "GraphQL: Could not resolve to a Repository with the name example/offline." >&2\nexit 1\n' "$calls" >"$bin/gh"
+  s1="$(PATH="$bin:$PATH" DEVBOX_RUN_NET_CHECK=true "$r" status p1 --pr | jq -c '.sessions[0].pr')"
+  if jq -e 'has("error") and (has("paused") | not)' <<<"$s1" >/dev/null && [[ ! -e $dir/state/.forge/github.com.json ]]; then
+    pass "run/--pr pauses no host for a forge's refusal"
+  else
+    fail "run/--pr pauses no host for a forge's refusal" "paused" "$s1"
+  fi
   "$r" stop p1
 }
 
