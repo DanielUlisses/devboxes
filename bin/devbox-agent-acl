@@ -23,17 +23,26 @@ for r in "$home/.claude" "$home/.claude-switch"; do [[ -d $r ]] && roots+=("$r")
 ((${#roots[@]})) || { echo "tk-agent-acl: neither $home/.claude nor $home/.claude-switch exists" >&2; exit 1; }
 
 # Open one path's mask, unless it already is (setfacl alone would raise another
-# attrib event, and this would never settle).
+# attrib event, and this would never settle). A path gone before getfacl reads
+# it (Claude Code writes temp files and renames them) is skipped: under
+# pipefail and set -e its failing getfacl used to end the reader for good.
 open_mask() {
   local p="$1" m want
   [[ -e $p && ! -L $p ]] || return 0
   if [[ -d $p ]]; then want='r.x'; else want='r..'; fi
-  m="$(getfacl -cp -- "$p" 2>/dev/null | sed -n 's/^mask:://p')"
+  m="$(getfacl -cp -- "$p" 2>/dev/null | sed -n 's/^mask:://p')" || return 0
   [[ -n $m && $m =~ ^$want$ ]] && return 0
   setfacl -m m::rX -- "$p" 2>/dev/null || true
 }
 
-# What is there already, then what comes.
+# What is there already, then what comes. The reader is this shell itself, so
+# whatever ends it ends the service, and systemd restarts it (Restart=, the
+# pass above again). Read through a pipe instead, a dead reader left
+# inotifywait running unread: systemd services ignore SIGPIPE, so nothing
+# stopped it and the service looked healthy while it fixed nothing.
 while IFS= read -r -d '' p; do open_mask "$p"; done < <(find "${roots[@]}" ! -type l -print0)
-inotifywait -m -r -q -e create,moved_to,attrib --format '%w%f' -- "${roots[@]}" |
-  while IFS= read -r p; do open_mask "$p"; done
+while IFS= read -r p; do
+  open_mask "$p"
+done < <(inotifywait -m -r -q -e create,moved_to,attrib --format '%w%f' -- "${roots[@]}")
+echo "tk-agent-acl: inotifywait ended" >&2
+exit 1
