@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# tk-capture's one hook: every event it is registered for (hooks.json) is
+# appended to the box's capture queue as one JSON file, and the session goes on
+# at once. The tk daemon (ticket-board devbox-daemon/capture.py) drains the
+# queue on every pass, so an event outlives a daemon that is down or
+# restarting: a question asked then still reaches the hub.
+#
+# Never in the session's way: it prints nothing (SessionStart and
+# UserPromptSubmit output would land in the conversation), never blocks, and
+# exits 0 whatever happens. A queue past QUEUE_MAX files (no daemon draining
+# it) takes no more.
+#
+# Event file: {v, event, session_id, cwd, transcript_path, at} plus, for
+# PreToolUse/PostToolUse, tool_name, tool_use_id and an AskUserQuestion's
+# questions; for Notification, notification_type, message and title; for
+# SessionStart its source and for SessionEnd its reason.
+set -u
+QUEUE_MAX=5000
+queue="${XDG_STATE_HOME:-$HOME/.local/state}/tk-capture/queue"
+mkdir -p "$queue" 2>/dev/null || exit 0
+count=0
+for _ in "$queue"/*.json; do
+  count=$((count + 1))
+  ((count < QUEUE_MAX)) || exit 0
+done
+tmp="$queue/.$$.$RANDOM.tmp"
+if jq -c '{v: 1, event: .hook_event_name, session_id, cwd, transcript_path, at: now}
+  + (if .hook_event_name == "PreToolUse" or .hook_event_name == "PostToolUse"
+     then {tool_name, tool_use_id, questions: (.tool_input.questions? // null)} else {} end)
+  + (if .hook_event_name == "Notification" then {notification_type, message, title} else {} end)
+  + (if .hook_event_name == "SessionStart" then {source} else {} end)
+  + (if .hook_event_name == "SessionEnd" then {reason} else {} end)' >"$tmp" 2>/dev/null &&
+  [[ -s $tmp ]]; then
+  mv -f "$tmp" "$queue/$(date +%s%N)-$$.json" 2>/dev/null || rm -f "$tmp"
+else
+  rm -f "$tmp"
+fi
+exit 0
