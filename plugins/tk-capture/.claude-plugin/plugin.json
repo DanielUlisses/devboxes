@@ -1,0 +1,5 @@
+{
+  "name": "tk-capture",
+  "version": "0.1.0",
+  "description": "Queues what a Claude Code session waits on (questions, permission prompts) for the box's tk daemon to deliver to the hub."
+}

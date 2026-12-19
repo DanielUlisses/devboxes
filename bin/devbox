@@ -2846,6 +2846,8 @@ finish() {
   say "skills: all installed"
   isolated install_tk_hub "$config"
   ((STATUS == 0)) || say "tk-hub: failed; rerun devbox update"
+  isolated install_capture_plugin "$config"
+  ((STATUS == 0)) || say "capture: failed; rerun devbox update"
   isolated install_metrics "$config"
   ((STATUS == 0)) || say "metrics: failed; rerun devbox update"
   isolated write_box_policy "$config"
@@ -3444,6 +3446,26 @@ update_skills() {
   ((failed == 0))
 }
 
+# The tk-capture plugin (plugins/tk-capture in this repo, marketplace
+# "devboxes" at plugins/), on a box whose hub daemon is tk-slim (tk_hub set,
+# loop short): its hooks queue what any Claude Code session of the box user
+# waits on (questions, permission prompts), and tk-slim drains the queue into
+# health.waiting. Without tk-slim nothing drains it, so nothing is installed.
+# A new plugin version reaches the box through plugin-versions.
+CAPTURE_PLUGIN=tk-capture@devboxes
+install_capture_plugin() {
+  local config="$1"
+  [[ -n $(jq -r '.tk_hub.url // empty' <<<"$config") && $(box_loop "$config") == short ]] || return 0
+  if ! claude plugin marketplace list --json | jq -e '.[] | select(.name == "devboxes")' >/dev/null; then
+    claude plugin marketplace add "$ROOT/plugins" >/dev/null
+    changed "capture: added marketplace devboxes (${ROOT/#$USER_HOME/\~}/plugins)"
+  fi
+  if ! plugin_installed "$CAPTURE_PLUGIN"; then
+    claude plugin install "$CAPTURE_PLUGIN" >&2
+    changed "capture: installed $CAPTURE_PLUGIN"
+  fi
+}
+
 # Plugins newly listed in the client file installed. One failing plugin doesn't
 # stop the others.
 install_new_plugins() {
@@ -3632,6 +3654,7 @@ update() {
   run_step ssh pin_github_host_keys
   run_step skills update_skills "$config"
   run_step tk-hub install_tk_hub "$config"
+  run_step capture install_capture_plugin "$config"
   run_step metrics install_metrics "$config" upgrade
   run_step remote-control write_box_policy "$config"
   run_step skills-catalog install_skills_catalog "$config"

@@ -423,6 +423,15 @@ reported and the rest still run, then `update` (and the sync) exits 1:
 - **metrics:** with `metrics` set, moves Telegraf to the latest release
   and rewrites its config and unit (see [Metrics](#metrics-telegraf-to-influxdb));
   without it, stops a Telegraf left from before.
+- **capture:** on a box running tk-slim (`tk_hub` set, `loop: short`), adds
+  this repo's `plugins/` folder as the `devboxes` plugin marketplace and
+  installs `tk-capture@devboxes`. Its hooks append each question
+  (AskUserQuestion), permission or MCP prompt and turn boundary of every
+  Claude Code session of the box user to
+  `~/.local/state/tk-capture/queue/`, and tk-slim drains that queue into the
+  hub's `health.waiting`, so a question asked while the daemon is down still
+  reaches the hub. A new version (its `plugin.json`) arrives through
+  plugin-versions.
 - **remote-control:** writes `remote_control: false` and
   `remote_control_tickets: false` into the box policy
   (`~/.config/tk-daemon/policy.json`, those keys only), whatever the client

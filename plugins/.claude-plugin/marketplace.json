@@ -1,0 +1,12 @@
+{
+  "name": "devboxes",
+  "owner": { "name": "devboxes" },
+  "description": "Plugins every devbox gets from this repo (bin/devbox installs them from this folder).",
+  "plugins": [
+    {
+      "name": "tk-capture",
+      "source": "./tk-capture",
+      "description": "Queues what a Claude Code session waits on (questions, permission prompts) for the box's tk daemon to deliver to the hub."
+    }
+  ]
+}
