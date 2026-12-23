@@ -1,0 +1,4 @@
+# expect: agent_user: must be false or left out with loop: none
+claude_account: example
+loop: none
+agent_user: true

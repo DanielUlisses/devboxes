@@ -464,7 +464,7 @@ reported and the rest still run, then `update` (and the sync) exits 1:
 - **claude:** `claude update`.
 - **agy:** installs it when missing, else `agy update`.
 - **cursor-agent:** installs it when missing, else `cursor-agent update`;
-  skipped on a `loop: short` box (only the old loop's `tk.sh pr` uses it).
+  only on a `loop: old` box (only the old loop's `tk.sh pr` uses it).
 - **az:** with Azure DevOps repos, `az extension update --name
   azure-devops` (added when missing); `az` itself comes with pacman.
 - **tmux:** stows the `tmux` dotfiles package (the keys below), so a box
@@ -639,7 +639,7 @@ what's missing:
   login, no API key; both print a URL to open on another machine. `agy`
   asks you to paste a code back, then exit it. Check with `cursor-agent
   status` and `agy models` (it asks you to sign in when logged out).
-  A `loop: short` box skips cursor-agent.
+  A `loop: short` or `none` box skips cursor-agent.
 - **az**, with Azure DevOps repos only: `az login --use-device-code
   --allow-no-subscriptions` (open the URL, enter the code). When the login
   reaches several tenants it lists them and asks which one holds the Azure
@@ -663,7 +663,7 @@ what's missing:
 - installs `agy` (Google Antigravity) and `cursor-agent` (Cursor) for the
   box user from their vendors' installers, into `~/.local/bin`; check with
   `command -v agy` and `cursor-agent --version` (devbox boxes only, not runners;
-  cursor-agent not on a `loop: short` box);
+  cursor-agent only on a `loop: old` box);
 - with Azure DevOps repos (`git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`
   in `repos:`), makes a second key, `~/.ssh/id_rsa_ado` (Azure DevOps only
   takes RSA keys), which ssh uses for `ssh.dev.azure.com` alone, and pins
@@ -702,6 +702,20 @@ match the box's public key or carry its title, `az logout` when az is
 logged in, and `tailscale logout`. The Azure DevOps key has to be removed by
 hand: it prints the key's title and fingerprint to delete under User settings -> SSH public keys. `bin/devbox-destroy` runs
 it for you.
+
+### Boxes on ithaca-dev: `loop: none`
+
+A box that [ithaca-dev](https://github.com/UlissesTech/ithaca-dev) runs serves
+its repos to Claude projects through Remote Control and needs none of the
+ticket setup. `loop: none` in its client file makes every `devbox sync` and
+`devbox update` leave out ticket-skill, Herdr and its plugins, Ovis,
+cursor-agent, devbox-run, tk-slim, the skills catalog and the agent user, and
+`devbox-config` refuses `tk_hub`, `bridges` or any of those turned on beside
+it. Sync takes away what it added itself (devbox-run's link and unit, herdr as
+a mise tool, the agent user's wrapper and sudo rule) and writes
+`~/.claude/CLAUDE.md` without them. Boards, sessions, ticket-skill's files and
+the agent user's home are removed by hand when the box moves. Neither sync nor
+update touches ithaca-dev's own servers or `~/.config/ithaca-dev`.
 
 ## Working in a box
 

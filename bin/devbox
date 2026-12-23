@@ -69,7 +69,8 @@ GATEWAY_TUNNEL_ENV="$GATEWAY_ETC/tunnel.env"
 GATEWAY_TUNNEL_UNIT=hub-mcp-tunnel.service
 
 # mise tools every box gets, kept in the system config so the client's tools:
-# list (the user config) can't drop them.
+# list (the user config) can't drop them (loop: none leaves out herdr, see
+# base_tools).
 BASE_TOOLS='# Written by devbox (bootstrap and sync): tools every devbox gets.
 [tools]
 herdr = "latest"
@@ -474,7 +475,7 @@ pacman_mirrors() {
   [[ -f $list ]] || return 0
   have="$(sed -n 's/^Server *= *//p' "$list" | grep -vxF -f <(printf '%s\n' "${PACMAN_MIRRORS_DROPPED[@]}") || true)"
   while IFS= read -r m; do
-    [[ -z $m ]] || printf '%s\n' "${PACMAN_MIRRORS[@]}" | grep -qxF -- "$m" || ours=false
+    [[ -z $m ]] || grep -qxF -- "$m" < <(printf '%s\n' "${PACMAN_MIRRORS[@]}") || ours=false
   done <<<"$have"
   if $ours; then
     [[ $have == "$(printf '%s\n' "${PACMAN_MIRRORS[@]}")" ]] &&
@@ -569,12 +570,21 @@ MISE_TOML='
  | "\(.key | tojson) = \(if (.value | length) == 1 then .value[0] else .value end | tojson)")
 '
 
+# BASE_TOOLS for config $1: without herdr on a loop: none box.
+base_tools() {
+  if [[ $(box_loop "$1") == none ]]; then
+    grep -v '^herdr = ' <<<"$BASE_TOOLS"
+  else
+    printf '%s\n' "$BASE_TOOLS"
+  fi
+}
+
 # mise tools: write the user config from tools:, then install what's missing
 # and prune what no config references any more.
 sync_tools() {
   local config="$1" toml file="$USER_HOME/.config/mise/config.toml"
   # Bootstrap writes it too; here, so boxes get tools added to it since.
-  ! write_if_changed /etc/mise/config.toml "$BASE_TOOLS" 644 || say "tools: wrote /etc/mise/config.toml"
+  ! write_if_changed /etc/mise/config.toml "$(base_tools "$config")" 644 || say "tools: wrote /etc/mise/config.toml"
   toml="$(jq -r "$MISE_TOML" <<<"$config")"
   if [[ ! -f $file || $(<"$file") != "$toml" ]]; then
     as_user mkdir -p "${file%/*}"
@@ -731,7 +741,7 @@ runner_setup() {
     say "runner: added system user $RUNNER_USER"
     changed=true
   fi
-  if id -nG "$RUNNER_USER" | grep -qw wheel; then
+  if grep -qw wheel < <(id -nG "$RUNNER_USER"); then
     gpasswd -d "$RUNNER_USER" wheel >/dev/null
     say "runner: took $RUNNER_USER out of wheel"
     changed=true
@@ -739,7 +749,7 @@ runner_setup() {
   # The dispatcher runs each job's sandbox with docker. The docker group is root
   # on the box, which is acceptable only here: a dedicated, unprivileged box
   # that holds nothing else. Jobs get their sandbox's dockerd, not this one.
-  if ! id -nG "$RUNNER_USER" | grep -qw docker; then
+  if ! grep -qw docker < <(id -nG "$RUNNER_USER"); then
     usermod -aG docker "$RUNNER_USER"
     say "runner: added $RUNNER_USER to docker"
     changed=true
@@ -1666,7 +1676,7 @@ doctor_agent_user() {
     return 0
   fi
   for g in docker wheel sudo; do
-    if id -nG "$AGENT_USER" | tr ' ' '\n' | grep -qx "$g"; then
+    if grep -qx "$g" < <(id -nG "$AGENT_USER" | tr ' ' '\n'); then
       doctor_line fail "$AGENT_USER is in the $g group, which is root by another name; run devbox sync"
     fi
   done
@@ -1702,7 +1712,7 @@ doctor_agent_user() {
   mpid="$(systemctl show -p MainPID --value "user@$(id -u "$USER_NAME").service" 2>/dev/null)"
   gid="$(getent group "$AGENT_GROUP" | cut -d: -f3)"
   if [[ -n $gid && ${mpid:-0} != 0 && -r /proc/$mpid/status ]] &&
-    ! grep '^Groups:' "/proc/$mpid/status" | tr -s ' \t' '\n' | grep -qx "$gid"; then
+    ! grep -qx "$gid" < <(grep '^Groups:' "/proc/$mpid/status" | tr -s ' \t' '\n'); then
     doctor_line fail "your systemd user manager started before you joined $AGENT_GROUP, so tk-daemon and Herdr can't hand worktrees to $AGENT_USER (hub launches fail at chgrp); reboot the box"
   fi
   if ! systemctl is-active -q "$AGENT_ACL_UNIT" 2>/dev/null; then
@@ -2011,14 +2021,14 @@ sync_mcp_servers() {
   shopt -s nullglob
   for f in "$udir"/*.json; do
     name="$(basename "$f" .json)"
-    printf '%s\n' "${keep_u[@]}" | grep -qxF -- "$name" && continue
+    grep -qxF -- "$name" < <(printf '%s\n' "${keep_u[@]}") && continue
     rm -f "$f"
     say "mcp: removed $name for $USER_NAME (no longer in mcp_servers)"
   done
   if [[ -n $ahome ]]; then
     for f in "$adir"/*.json; do
       name="$(basename "$f" .json)"
-      printf '%s\n' "${keep_a[@]}" | grep -qxF -- "$name" && continue
+      grep -qxF -- "$name" < <(printf '%s\n' "${keep_a[@]}") && continue
       rm -f "$f"
       say "mcp: removed $name for $AGENT_USER (no longer in mcp_servers, or agent: false)"
     done
@@ -2069,11 +2079,11 @@ sync_agent_user() {
     useradd --create-home --home-dir "/home/$AGENT_USER" --shell /bin/bash --user-group "$AGENT_USER"
     say "agent-user: added $AGENT_USER"
   fi
-  id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$AGENT_GROUP" || { usermod -aG "$AGENT_GROUP" "$USER_NAME"; say "agent-user: $USER_NAME joined $AGENT_GROUP: reboot the box, since tk-daemon and Herdr keep the groups they started with"; }
-  id -nG "$AGENT_USER" | tr ' ' '\n' | grep -qx "$AGENT_GROUP" || usermod -aG "$AGENT_GROUP" "$AGENT_USER"
+  grep -qx "$AGENT_GROUP" < <(id -nG "$USER_NAME" | tr ' ' '\n') || { usermod -aG "$AGENT_GROUP" "$USER_NAME"; say "agent-user: $USER_NAME joined $AGENT_GROUP: reboot the box, since tk-daemon and Herdr keep the groups they started with"; }
+  grep -qx "$AGENT_GROUP" < <(id -nG "$AGENT_USER" | tr ' ' '\n') || usermod -aG "$AGENT_GROUP" "$AGENT_USER"
   # Never in a group that is root by another name.
   for e in docker wheel sudo; do
-    if id -nG "$AGENT_USER" | tr ' ' '\n' | grep -qx "$e"; then
+    if grep -qx "$e" < <(id -nG "$AGENT_USER" | tr ' ' '\n'); then
       gpasswd -d "$AGENT_USER" "$e" >/dev/null
       say "agent-user: removed $AGENT_USER from $e"
     fi
@@ -2219,7 +2229,7 @@ sync() {
     return
   fi
   sync_tools "$config"
-  run_link
+  run_link "$config"
   # Before the repos, so a failed clone doesn't hold back an identity change.
   if [[ -f $FINISHED ]]; then
     git_identity "$config"
@@ -2239,8 +2249,14 @@ sync() {
 
 # The runner (bin/devbox-run) on every devbox's PATH, for the box user, the
 # tk daemon and the coordinator alike. It uses tmux (a base package) and
-# nothing else of Herdr's.
+# nothing else of Herdr's. Not on a loop: none box, which loses one from before.
 run_link() {
+  if [[ $(box_loop "$1") == none ]]; then
+    [[ -L /usr/local/bin/devbox-run ]] || return 0
+    rm -f /usr/local/bin/devbox-run
+    say "devbox-run: removed /usr/local/bin/devbox-run (loop: none)"
+    return 0
+  fi
   if [[ $(readlink /usr/local/bin/devbox-run 2>/dev/null) != "$ROOT/bin/devbox-run" ]]; then
     ln -sfn "$ROOT/bin/devbox-run" /usr/local/bin/devbox-run
     say "devbox-run: /usr/local/bin/devbox-run -> $ROOT/bin/devbox-run"
@@ -2472,7 +2488,7 @@ login() {
   # Neither has an API key; both print a URL to open on another machine.
   # Installed here too: login comes before finish on a fresh box.
   install_agy || true
-  if [[ $(box_loop "$config") != short ]]; then install_cursor_agent || true; fi
+  if [[ $(box_loop "$config") == old ]]; then install_cursor_agent || true; fi
   if agy_logged_in; then
     say "agy: already logged in"
   else
@@ -2484,9 +2500,9 @@ login() {
       say "agy: could not confirm login; run agy to check"
     fi
   fi
-  if [[ $(box_loop "$config") == short ]]; then
-    say "cursor-agent: skipped (loop: short)"
-  elif cursor-agent status 2>/dev/null | grep -q -i 'logged in as'; then
+  if [[ $(box_loop "$config") != old ]]; then
+    say "cursor-agent: skipped (loop: $(box_loop "$config"))"
+  elif grep -q -i 'logged in as' < <(cursor-agent status 2>/dev/null); then
     say "cursor-agent: already logged in"
   else
     say "cursor-agent: log in (open the URL it prints on another machine)"
@@ -2862,7 +2878,7 @@ finish() {
   ((STATUS == 0)) || say "devbox-run: failed; rerun devbox update"
   isolated sync_bridges "$config"
   ((STATUS == 0)) || say "bridges: failed; rerun devbox update"
-  if [[ $(box_loop "$config") != short ]]; then
+  if [[ $(box_loop "$config") == old ]]; then
     herdr_plugins
     say "herdr: plugins installed"
   fi
@@ -2942,20 +2958,21 @@ install_tk_hub() {
   fi
 }
 
-# The client's `loop`: old (Herdr, tk-daemon and ticket-skill's board session)
-# or short (ticket-skill's short loop: devbox-run, tk-slim, no Herdr).
+# The client's `loop`: old (Herdr, tk-daemon and ticket-skill's board session),
+# short (ticket-skill's short loop: devbox-run, tk-slim, no Herdr) or none
+# (UlissesTech/ithaca-dev runs the box: no hub, no ticket-skill, no Herdr).
 box_loop() {
   jq -r '.loop // "old"' <<<"$1"
 }
 
-# Runs "$@" unless the box is on the short loop, which leaves Herdr, Ovis and
+# Runs "$@" only on the old loop. The short loop (and none) leaves Herdr, Ovis and
 # cursor-agent (only the old loop's tk.sh pr writes PRs with it) as they are: not installed, updated or started (an old agent still finishing
 # in Herdr keeps running; removing Herdr comes with the old loop's retirement).
 old_loop_only() {
   local config="$1" name="$2"
   shift 2
-  if [[ $(box_loop "$config") == short ]]; then
-    say "$name: skipped (loop: short)"
+  if [[ $(box_loop "$config") != old ]]; then
+    say "$name: skipped (loop: $(box_loop "$config"))"
     return 0
   fi
   "$@"
@@ -2969,10 +2986,11 @@ old_loop_only() {
 # tk daemon and tk.sh read the rest). The file is written even so: the daemon
 # reads a missing file as "allowed". Its agent_user is the agent user's name
 # with agent_user on (see sync_agent_user), "" with it off: ticket-skill's
-# launcher and the tk daemon read it from this box layer only.
+# launcher and the tk daemon read it from this box layer only. A loop: none box
+# has neither, so it gets no file.
 write_box_policy() {
   local config="$1" file="$USER_HOME/.config/tk-daemon/policy.json" want have tmp agent=""
-  [[ $(jq -r .role <<<"$config") == devbox ]] || return 0
+  [[ $(jq -r .role <<<"$config") == devbox && $(box_loop "$config") != none ]] || return 0
   [[ $(jq -r '.agent_user == true' <<<"$config") != true ]] || agent="$AGENT_USER"
   want="$(jq -cn --arg a "$agent" '{remote_control: false, remote_control_tickets: false, agent_user: $a}')"
   if [[ -s $file ]]; then
@@ -3168,10 +3186,18 @@ WantedBy=default.target"
 # stopped by hand), with linger so it runs without a login. The tmux server
 # it starts lives in a scope of its own, not in this unit. Enabled, never
 # started here: an update must not resume what someone left ended. Runs as
-# the box user.
+# the box user. A loop: none box loses the unit it had.
 run_resume_unit() {
   local config="$1" unit
   [[ $(jq -r .role <<<"$config") == devbox ]] || return 0
+  if [[ $(box_loop "$config") == none ]]; then
+    [[ -f $RUN_RESUME_UNIT_FILE ]] || return 0
+    user_systemctl disable -q "$RUN_RESUME_UNIT" 2>/dev/null || true
+    rm -f "$RUN_RESUME_UNIT_FILE"
+    user_systemctl daemon-reload || true
+    changed "devbox-run: removed ${RUN_RESUME_UNIT_FILE/#$USER_HOME/\~} (loop: none)"
+    return 0
+  fi
   if [[ ! -d /run/systemd/system ]]; then
     say "devbox-run: no systemd, sessions won't resume at boot"
     return 0
@@ -3797,7 +3823,7 @@ docker_setup() {
     systemctl try-restart docker.service
   fi
   # Takes effect at daniel's next login.
-  id -nG "$USER_NAME" | grep -qw docker || usermod -aG docker "$USER_NAME"
+  grep -qw docker < <(id -nG "$USER_NAME") || usermod -aG docker "$USER_NAME"
   if [[ -d /run/systemd/system ]]; then
     systemctl enable --now docker.service
   else
@@ -3816,7 +3842,7 @@ bootstrap() {
 
   say "locale"
   # The template sets LANG=en_US.UTF-8 without generating it.
-  if ! locale -a 2>/dev/null | grep -qix 'en_US.utf8'; then
+  if ! grep -qix 'en_US.utf8' < <(locale -a 2>/dev/null); then
     sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
     locale-gen >/dev/null
   fi
@@ -3859,7 +3885,7 @@ bootstrap() {
 
   say "claude, herdr, shellcheck, 1Password CLI"
   [[ -x $USER_HOME/.local/bin/claude ]] || as_user bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
-  write_if_changed /etc/mise/config.toml "$BASE_TOOLS" 644 || true # installed by the sync below
+  write_if_changed /etc/mise/config.toml "$(base_tools "$config")" 644 || true # installed by the sync below
 
   say "dotfiles"
   dotfiles

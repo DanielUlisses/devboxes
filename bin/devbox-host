@@ -242,16 +242,17 @@ herdr_remove() {
   say "herdr: removed $SSH_USER@$host"
 }
 
-# Client $1's "<hostname> <role>", from its resolved config.
+# Client $1's "<hostname> <role>", from its resolved config. A devbox with
+# loop: none has no herdr either, so its role reads ithaca-dev here.
 client_hostname_role() {
-  "$ROOT/bin/devbox-config" --json "$1" | jq -r '"\(.hostname) \(.role)"'
+  "$ROOT/bin/devbox-config" --json "$1" | jq -r '"\(.hostname) \(if .loop == "none" then "ithaca-dev" else .role end)"'
 }
 
 # Herdr for box <host $1> of role $3, labelled $2: a devbox gets its herdr
-# machine; a runner, hub or gateway (reached by ssh only, no herdr there) gets none,
+# machine; a runner, hub, gateway or ithaca-dev box (no herdr there) gets none,
 # and loses one saved before.
 herdr_for_role() {
-  if [[ $3 == runner || $3 == hub || $3 == gateway ]]; then
+  if [[ $3 == runner || $3 == hub || $3 == gateway || $3 == ithaca-dev ]]; then
     say "herdr: $1 is a $3 box; no herdr machine"
     herdr_remove "$1"
   else
@@ -259,7 +260,8 @@ herdr_for_role() {
   fi
 }
 
-# "<hostname> <client> <host> <role>" for each client file, <host> being the
+# "<hostname> <client> <host> <role>" for each client file (role as in
+# client_hostname_role), <host> being the
 # Proxmox host its box lives on: its `host`, or $DEVBOX_HOST ("-" when neither).
 # Returns 1 when files don't resolve (devbox-config's errors on stderr say
 # why; callers name them from the "-" lines); each of those still gets a
@@ -272,7 +274,7 @@ client_entries() {
     client="$(basename "$f" .yaml)"
     if config="$("$ROOT/bin/devbox-config" --json "$client")"; then
       jq -r --arg c "$client" --arg d "${DEVBOX_HOST:--}" \
-        '(.host // "") as $h | "\(.hostname) \($c) \(if $h == "" then $d else $h end) \(.role)"' <<<"$config"
+        '(.host // "") as $h | "\(.hostname) \($c) \(if $h == "" then $d else $h end) \(if .loop == "none" then "ithaca-dev" else .role end)"' <<<"$config"
     else
       failed=1
       raw="$(yq -o=json '.' "$f" 2>/dev/null |
@@ -444,7 +446,7 @@ cmd_doctor() {
       check "ssh $SSH_USER@$host true (Windows)" ssh_ok "$host" ssh.exe -F "$(wslpath -w "$windows_config")"
     fi
     role="$(awk -v h="$host" '$1 == h {print $4; exit}' <<<"$entries")"
-    if [[ $role == runner || $role == hub || $role == gateway ]] && command -v herdr >/dev/null; then
+    if [[ $role == runner || $role == hub || $role == gateway || $role == ithaca-dev ]] && command -v herdr >/dev/null; then
       id="$(herdr_id "$host")" || id=""
       check "no herdr machine $SSH_USER@$host ($role box${id:+; sync drops it})" test -z "$id"
     elif command -v herdr >/dev/null; then

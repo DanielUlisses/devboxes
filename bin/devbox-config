@@ -53,7 +53,7 @@ require_tools() {
   command -v jq >/dev/null || die "jq is required (pacman -S jq)"
   command -v yq >/dev/null || die "yq is required (pacman -S go-yq)"
   # Arch's `yq` package is a different tool (a Python jq wrapper).
-  yq --version 2>&1 | grep -q mikefarah ||
+  grep -q mikefarah < <(yq --version 2>&1) ||
     die "yq must be mikefarah/yq v4 (pacman -S go-yq), found: $(yq --version 2>&1)"
 }
 
@@ -430,8 +430,20 @@ if . == null then {} else . end
     ((.role // $default_role) as $role
      | if $required and $role != "devbox" and .loop != null and .loop != "old"
        then err("loop"; "allowed only when role is devbox (role is \($role))")
-       else .loop | if . == null or . == "old" or . == "short" then empty
-         else err("loop"; "must be old or short \(got)") end end),
+       else .loop | if . == null or . == "old" or . == "short" or . == "none" then empty
+         else err("loop"; "must be old, short or none \(got)") end end),
+
+    # loop: none is a box run by ithaca-dev: nothing that serves the hub or its
+    # ticket agents may be asked for beside it.
+    (if $required and .loop == "none" then
+       (if .tk_hub != null then err("tk_hub"; "not allowed with loop: none (the box does not report to a hub)") else empty end),
+       (if .agent_user == true then err("agent_user"; "must be false or left out with loop: none") else empty end),
+       (if .skills_catalog == true then err("skills_catalog"; "must be false or left out with loop: none") else empty end),
+       (if .ovis == true then err("ovis"; "must be false or left out with loop: none") else empty end),
+       (if (.bridges | type) == "array" and (.bridges | length) > 0 then err("bridges"; "not allowed with loop: none") else empty end),
+       (if (.skills | type) == "array" and (.skills | any(. == "ticket-skill" or . == "DanielUlisses/ticket-skill"))
+        then err("skills"; "ticket-skill is not installed with loop: none") else empty end)
+     else empty end),
 
     # Ticket agents as their own user, on a devbox only.
     ((.role // $default_role) as $role
@@ -483,6 +495,7 @@ def strip_nulls: if type == "object" then with_entries(select(.value != null) | 
 | if .role == "devbox" then .bridges = [(.bridges // [])[] | .as //= (.repo | split("/") | last)] else del(.bridges) end
 | if .role == "devbox" and .tk_hub != null then . else del(.tk_hub) end
 | if .role == "devbox" and .metrics != null then . else del(.metrics) end
+| if .loop == "none" then .agent_user = false | .skills_catalog = false | .ovis = false | .skills -= ["ticket-skill"] else . end
 '
 
 # Prints the errors of one file, prefixed with its displayed path.

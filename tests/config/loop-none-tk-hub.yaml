@@ -1,0 +1,8 @@
+# expect: tk_hub: not allowed with loop: none
+claude_account: example
+loop: none
+tools: [uv@latest]
+tk_hub:
+  url: https://hub.example.ts.net
+  ip: 100.64.0.1
+  token_ref: op://work/tk-hub/dev-example

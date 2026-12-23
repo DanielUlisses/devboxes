@@ -1,0 +1,4 @@
+# expect: skills: ticket-skill is not installed with loop: none
+claude_account: example
+loop: none
+skills: [ticket-skill]
