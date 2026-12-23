@@ -185,7 +185,13 @@ skills: []
 # board (`loop.sh adopt`) before switching: tk-slim reports only short-loop
 # boards. Back to old reinstalls tk-daemon and disables tk-slim. Needs
 # ticket-board's main to have `--slim`. Devbox only. See ticket-board
-# docs/hub-next.md, Rollout.
+# docs/hub-next.md, Rollout. none: no ticket loop at all, for a box that
+# UlissesTech/ithaca-dev runs (Claude projects through Remote Control).
+# ticket-skill, Herdr, Ovis, cursor-agent, devbox-run, the skills catalog and
+# the agent user are not installed, and tk_hub, bridges or any of those turned
+# on beside it is an error. Sync takes away what it added itself (devbox-run's
+# link and unit, Herdr's tool, the agent user's wrapper and sudo rule); the
+# rest of an old setup is removed by hand, once.
 # Default: old.
 # loop: short
 
