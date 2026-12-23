@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Claude Desktop on a headless devbox (claude_desktop: true): one xpra session
+# whose windows bin/devbox-desktop shows on your machine, over ssh. The box
+# user's devbox-claude-desktop.service runs `serve` from boot, so the app and
+# its local sessions keep running with nobody connected.
+#
+# Nothing listens on the network: xpra has only Unix sockets, mode 600. Its
+# default abstract socket is off, since any user of the box (the ticket agents'
+# included) could connect to that and drive the app.
+set -euo pipefail
+
+DISPLAY_NUMBER=100
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+usage() {
+  cat <<EOF
+Usage: devbox-claude-desktop serve | raise
+
+  serve  run Claude Desktop in an xpra session on display :$DISPLAY_NUMBER
+         (devbox-claude-desktop.service does)
+  raise  show the app's window again after it was closed
+EOF
+}
+
+die() {
+  printf 'devbox-claude-desktop: %s\n' "$*" >&2
+  exit 1
+}
+
+# A D-Bus of its own rather than the user manager's: what D-Bus starts (the
+# file dialogs) finds this display, and nothing else on the box does.
+serve() {
+  exec dbus-run-session -- "$SELF" session
+}
+
+# Inside that D-Bus: the keyring that holds the sign-in, then xpra. The keyring
+# opens by itself (empty password), so the app stays signed in over a reboot; it
+# is a file only the box user reads, like Claude Code's own credentials.
+session() {
+  printf '\n' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+  # Without xpra's own dbus, files, printing, sound, webcam, web page or mDNS;
+  # clients can't start commands. xpra drops the D-Bus address from what it
+  # starts, so the app gets it by name: the keyring is on it.
+  exec xpra seamless ":$DISPLAY_NUMBER" --daemon=no --systemd-run=no \
+    --bind=noabstract --socket-permissions=600 --mdns=no --html=off \
+    --dbus=no --dbus-launch=no --start-new-commands=no \
+    --file-transfer=no --open-files=no --open-url=no --printing=no \
+    --audio=no --webcam=no \
+    --xvfb="Xvfb +extension GLX +extension Composite +extension RANDR +extension RENDER -screen 0 7680x4320x24+32 -nolisten tcp -noreset -auth \$XAUTHORITY" \
+    --start="env DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS $SELF app"
+}
+
+# The app, started again when it quits: the service is up as long as the box.
+app() {
+  app_env
+  # So what D-Bus starts (the folder picker) opens on this display too.
+  dbus-update-activation-environment DISPLAY XAUTHORITY PATH
+  while true; do
+    claude-desktop --password-store=gnome-libsecret || true
+    sleep 3
+  done
+}
+
+# Starting the app a second time makes the running one show its window.
+raise() {
+  export DISPLAY=":$DISPLAY_NUMBER"
+  xpra info ":$DISPLAY_NUMBER" >/dev/null 2>&1 ||
+    die "the session isn't running: systemctl --user status devbox-claude-desktop"
+  app_env
+  timeout 20 claude-desktop --password-store=gnome-libsecret >/dev/null 2>&1 || true
+}
+
+# The box user's PATH, without the xdg-open xpra puts first: that one opens
+# links on the machine watching, whose own Claude app would then take this
+# app's sign-in. Links open in the box's Chromium instead.
+app_env() {
+  export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin"
+  export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+  unset BROWSER SSH_AUTH_SOCK
+}
+
+case "${1:-}" in
+  serve | session | app | raise) (($# == 1)) || die "$1 takes no arguments"; "$1" ;;
+  -h | --help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

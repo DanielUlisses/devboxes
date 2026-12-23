@@ -19,6 +19,8 @@ bin/devbox-host        this machine's side of the boxes: ssh config entries, her
 bin/devbox             runs inside a box: `devbox bootstrap`, `sync`, `login`, `finish`, `update`, `upgrade`, `maintenance`, `logout`, `rc`
 bin/devbox-agent-instructions  prints a box's agent instructions (~/.claude/CLAUDE.md, ~/AGENTS.md) from a resolved config
 bin/devbox-browser     $BROWSER in a box: prints URLs instead of opening them
+bin/devbox-claude-desktop  a box's Claude Desktop, in an xpra session (claude_desktop: true)
+bin/devbox-desktop     shows that app's windows on your machine, over ssh
 bin/devbox-run         the runner: detached Claude Code sessions in tmux (start, status, log, say, resume)
 bin/devbox-runner-dispatch  a runner box's dispatcher: one just-in-time Actions runner per queued job
 bin/devbox-runner-job  what a job's sandbox runs: its own /etc, dockerd and copy of the runner
@@ -26,6 +28,7 @@ bin/devbox-runner-hook  a deploy box's job-started hook: fails any job but a tru
 bin/devbox-hub-deploy  a hub (or gateway) box's deploy user's shell: only push /opt/ticket-board and reinstall it
 bootstrap.sh           first thing a new box runs: clones this repo, hands over to devbox
 dotfiles/              bash, git, tmux, gh and nvim config stowed into every box (no identity, no secrets)
+packages/claude-desktop/  Anthropic's Claude Desktop .deb as a pacman package, and the key it is checked with
 lib/pve.sh             the one way bin/ scripts talk to the host
 lib/host-name.sh       what a Proxmox host's ssh name may be, for devbox-config and the bash scripts
 host/setup.sh          prepares the dedicated Proxmox host (run on the host)
@@ -462,6 +465,10 @@ reported and the rest still run, then `update` (and the sync) exits 1:
 - **mise:** `mise upgrade` of the tools asked for as `latest` (herdr, shellcheck
   and 1password, plus any client `<tool>@latest`), then `mise prune`.
 - **claude:** `claude update`.
+- **claude-desktop:** with `claude_desktop: true`, installs or upgrades it and
+  starts its unit (see [Claude Desktop on a box](#claude-desktop-on-a-box)); a
+  running app is never upgraded, the step says how. Without it, removes what it
+  installed.
 - **agy:** installs it when missing, else `agy update`.
 - **cursor-agent:** installs it when missing, else `cursor-agent update`;
   only on a `loop: old` box (only the old loop's `tk.sh pr` uses it).
@@ -924,6 +931,39 @@ set `ovis_token_ref` to one shared token in 1Password instead, and each
 browser enters it once per box (a year's sign-in). tk-hub links each agent's
 pane there (Terminal on its pages). Remote Control is retired, and `devbox rc`
 with it: reach a session through tk-hub or Ovis.
+
+### Claude Desktop on a box
+
+For a client that allows no Remote Control: with `claude_desktop: true` the box
+runs Claude Desktop itself, and your machine shows only the app's windows.
+
+```
+bin/devbox-desktop <client>    # on your machine; needs xpra (pacman -S xpra)
+```
+
+- **It keeps working without you.** The app runs on the box, in an xpra session
+  the box user's `devbox-claude-desktop.service` starts at boot. Ctrl-C, a closed
+  laptop or a lost connection only disconnects the view. Closing the app's window
+  hides it; run the command again to get it back. Quitting the app (its menu) or
+  restarting the unit does end its local sessions.
+- **The package** is Anthropic's own .deb, unpatched, repackaged for pacman
+  (`packages/claude-desktop`). Anthropic supports Debian and Ubuntu only, so on
+  Arch this is best effort. Each `devbox update` looks for a newer one in
+  Anthropic's apt repository, checking the index's signature against the key in
+  this repo. It never upgrades a running app:
+  `systemctl --user stop devbox-claude-desktop && devbox update` does.
+- **Remote Control is off** for the whole box, by a managed setting
+  (`/etc/claude-code/managed-settings.d/50-devbox-claude-desktop.json`). The app's
+  own switch **Let cloud sessions use this computer** (Settings, Claude Code) has
+  no such setting: it is off until someone turns it on, so leave it off.
+- **Signing in** happens in the box's Chromium, which opens in a window of its
+  own beside the app. Links open there too, never in your machine's browser: that
+  would hand the sign-in to your machine's own Claude app.
+- **Nothing listens on the network.** xpra has only Unix sockets that the box
+  user alone can open; the view goes through ssh, so the [Tailscale
+  ACL](#tailscale-acl) needs no change. The clipboard is shared both ways while
+  you are connected; files, sound, webcam, printers and your ssh agent are not.
+- **Cowork** doesn't work there: it needs KVM, which the container doesn't have.
 
 ### Tailscale ACL
 

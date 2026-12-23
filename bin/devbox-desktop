@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Show a devbox's Claude Desktop on this machine: only its windows, streamed
+# with xpra over ssh (Tailscale SSH, as bin/devbox-host set it up). The app
+# runs on the box: closing this, or this machine going to sleep, leaves it and
+# its sessions running.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+BOX_USER=daniel
+DISPLAY_NUMBER=100
+
+usage() {
+  cat <<EOF
+Usage: devbox-desktop <client> [<xpra attach option>...]
+
+Show the Claude Desktop of <client>'s devbox (claude_desktop: true in its
+client file) in windows on this machine. Ctrl-C disconnects; the app keeps
+running on the box. Needs xpra here (Arch: pacman -S xpra). Options after the
+client go to xpra attach, such as --desktop-scaling=1.5.
+EOF
+}
+
+die() {
+  printf 'devbox-desktop: %s\n' "$*" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "" | -*) usage >&2; exit 1 ;;
+esac
+client="$1"
+shift
+command -v xpra >/dev/null || die "xpra is not installed here (Arch: sudo pacman -S xpra)"
+config="$("$ROOT/bin/devbox-config" --json "$client")" || exit 1
+[[ $(jq -r '.claude_desktop == true' <<<"$config") == true ]] ||
+  die "$client's client file doesn't set claude_desktop: true"
+target="$BOX_USER@$(jq -r .hostname <<<"$config")"
+
+ssh -a "$target" devbox-claude-desktop raise || die "Claude Desktop isn't running on $target (above)"
+# --ssh=ssh: the system's ssh, with its config; xpra's own client can't do
+# Tailscale SSH. -a: the box never gets this machine's ssh agent. It
+# gets no sound, files, printer, webcam or links from here either.
+exec xpra attach "ssh://$target/$DISPLAY_NUMBER" --ssh="ssh -a" --audio=no --webcam=no \
+  --file-transfer=no --printing=no --open-url=no --open-files=no "$@"
