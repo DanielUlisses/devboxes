@@ -39,7 +39,7 @@ hub_resources), then bootstrap it from
 bootstrap.sh at the pushed head of $REPO's \$DEVBOX_BRANCH (default
 main), handing it the client's resolved config from this machine. With
 \`backup: true\`, adds the box's Proxmox backup job (to
-\$DEVBOX_BACKUP_STORAGE, default local); refused, the box still created, on
+\$DEVBOX_BACKUP_STORAGE, default pve-usb-backup); refused, the box still created, on
 a host running guests that aren't devboxes. Then adds the box to this
 machine: ssh config entries and, for a devbox (not a runner or hub), herdr
 machine (bin/devbox-host add).
