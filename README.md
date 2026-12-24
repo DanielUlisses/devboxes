@@ -190,13 +190,14 @@ there was none), so a box recreated under the same name starts clean. See
 
 Overrides: `DEVBOX_HOST`, `DEVBOX_BRANCH` (default `main`), `DEVBOX_STORAGE` (rootfs, default `local-lvm`),
 `DEVBOX_TEMPLATE_STORAGE` (default `local`), `DEVBOX_BRIDGE` (default `vmbr0`),
-`DEVBOX_BACKUP_STORAGE` (backups, default `local`).
+`DEVBOX_BACKUP_STORAGE` (backups, default `pve-usb-backup`).
 
 ### Backups
 
 With `backup: true` in the client file, `devbox-create` adds a Proxmox
 backup job for the box: vzdump of its VMID in snapshot mode, zstd, to
-`$DEVBOX_BACKUP_STORAGE` (default `local`), on `backup_schedule` (a Proxmox
+`$DEVBOX_BACKUP_STORAGE` (default `pve-usb-backup`, an NFS storage on the
+box's host that is another host's backup drive), on `backup_schedule` (a Proxmox
 calendar event, default `02:00`, daily), keeping the last `backup_keep`
 (default 7). The job's id is `devbox-<hostname>` and its comment starts with
 `devbox <hostname>`; the scripts touch no other job.
@@ -220,9 +221,9 @@ the job with a note that it would be refused.
 template):
 
 ```
-pvesm list local --content backup --vmid <vmid>     # pick the archive
+pvesm list pve-usb-backup --content backup --vmid <vmid>     # pick the archive
 pct stop <vmid>                                     # if the box still exists
-pct restore <vmid> local:backup/vzdump-lxc-<vmid>-<date>.tar.zst --storage local-lvm --force
+pct restore <vmid> pve-usb-backup:backup/vzdump-lxc-<vmid>-<date>.tar.zst --storage local-lvm --force
 pct start <vmid>
 ```
 
