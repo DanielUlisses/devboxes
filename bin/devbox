@@ -136,6 +136,9 @@ HUB_ENV_FILE=/etc/tk-hub/hub.env
 # and unused images created more recently (docker's until filter goes by when
 # the image was built, not when it was pulled).
 MAINTENANCE_TMP_DAYS=3
+# Scratchpads from this many days on once /tmp is MAINTENANCE_TMP_FULL % full.
+MAINTENANCE_TMP_FULL=80
+MAINTENANCE_TMP_FULL_DAYS=1
 MAINTENANCE_IMAGE_HOURS=168
 # The last run's report, readable by the box user.
 MAINTENANCE_REPORT=$STATE/maintenance-report.txt
@@ -344,9 +347,9 @@ Run inside a devbox.
              cursor-agent versions (and, on a runner box, Docker volumes) and
              report what else could go; --dry-run deletes
              nothing; sync schedules it (devbox-maintenance.timer) on every box,
-             weekly, or nightly on a runner box
+             nightly
   doctor     check disks, /tmp, memory, OOM kills, services, timers and stale
-             processes; exits 1 on a failure; sync schedules it weekly
+             processes; exits 1 on a failure; sync schedules it nightly
              (devbox-doctor.timer) on every box
   agent-login
              with agent_user: save a token from claude setup-token (run it
@@ -1464,11 +1467,13 @@ report_worktrees() {
 # Everything but the deleting is a report: what took space, what could go by
 # hand. The journal gets it, and $MAINTENANCE_REPORT keeps the last one.
 maintenance() {
-  local config="$1" dry_run=false agent_home
+  local config="$1" dry_run=false agent_home used
   [[ ${2:-} != --dry-run ]] || dry_run=true
+  used="$(df --output=pcent /tmp | tail -n1 | tr -dc 0-9)"
+  ((used < MAINTENANCE_TMP_FULL)) || MAINTENANCE_TMP_DAYS=$MAINTENANCE_TMP_FULL_DAYS
   {
     printf 'devbox maintenance, %s%s\n' "$(date '+%F %T')" "$($dry_run && echo ' (dry run, nothing deleted)')"
-    echo "Scratchpads unused for $MAINTENANCE_TMP_DAYS days:"
+    echo "Scratchpads unused for $MAINTENANCE_TMP_DAYS days (/tmp is $used% full):"
     clean_tmp "$dry_run"
     echo "Docker, unused for $((MAINTENANCE_IMAGE_HOURS / 24)) days:"
     clean_docker "$dry_run"
@@ -2222,14 +2227,10 @@ sync() {
   journal_cap
   sync_packages "$config"
   upgrade_timer
-  # A runner's jobs can fill its small disk in far less than a week.
-  if [[ $role == runner ]]; then
-    calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images, old packages and volumes, report the rest" maintenance "*-*-* 04:30"
-  else
-    calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images and old packages, report the rest" maintenance "Sun 04:30"
-  fi
+  # Every night: agents (and a runner's jobs) can fill a disk in days.
+  calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images and old packages, report the rest" maintenance "*-*-* 04:30"
   # After the cleanup, so it reports what the cleanup left.
-  calendar_timer "$DOCTOR_UNIT" "check the box's health" doctor "Sun 05:30"
+  calendar_timer "$DOCTOR_UNIT" "check the box's health" doctor "*-*-* 05:30"
   tmp_on_disk "$config"
   if [[ $role == runner ]]; then
     if [[ $(jq -r '.runners.op_token' <<<"$config") != false ]]; then
