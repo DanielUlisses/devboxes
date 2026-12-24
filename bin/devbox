@@ -1248,9 +1248,12 @@ maintenance_sizes() {
 # nothing wrote to for $MAINTENANCE_TMP_DAYS days, unless a process has a file
 # open or its cwd there, or a process runs in the project the scratchpad belongs
 # to (its directory name is that cwd with / and . as -): a session can sit idle
-# for days and still want its scratchpad. Deletes them unless $1 is true.
+# for days and still want its scratchpad. Newer Claude Code versions use
+# /tmp/claude-<uid>/s/<12 digits>, which names no project: one of those also
+# stays when a claude running now started before its last write, as it may be
+# that session's. Deletes them unless $1 is true.
 clean_tmp() {
-  local dry_run="$1" link dir project session size
+  local dry_run="$1" link dir project session size days=$((MAINTENANCE_TMP_DAYS * 1440)) age idle
   local -A in_use=() projects=()
   shopt -s nullglob
   for link in /proc/[0-9]*/cwd /proc/[0-9]*/fd/*; do
@@ -1262,13 +1265,22 @@ clean_tmp() {
       projects[${dir//[\/.]/-}]=1
     fi
   done
+  # Minutes the longest running claude has been up; 0 with none.
+  age="$(ps -C claude -o etimes= | sort -n | tail -n1 || true)"
+  age=$((${age:-0} / 60))
   for dir in /tmp/claude-*/*/*/; do
     dir="${dir%/}"
-    [[ ! -L $dir && ${dir##*/} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || continue
+    idle=$days
+    if [[ $dir =~ ^/tmp/claude-[0-9]+/s/[0-9]{12}$ ]]; then
+      ((age < idle)) || idle=$((age + 1))
+    elif [[ ! ${dir##*/} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+      continue
+    fi
+    [[ ! -L $dir ]] || continue
     project="${dir%/*}"
     project="${project##*/}"
     [[ -z ${in_use[$project/${dir##*/}]:-} && -z ${projects[$project]:-} ]] || continue
-    [[ -z $(find "$dir" -xdev -mmin "-$((MAINTENANCE_TMP_DAYS * 1440))" -print -quit 2>/dev/null) ]] || continue
+    [[ -z $(find "$dir" -xdev -mmin "-$idle" -print -quit 2>/dev/null) ]] || continue
     size="$(du -sh "$dir" 2>/dev/null | cut -f1)"
     if [[ $dry_run == true ]]; then
       printf '  would delete %s %s\n' "$size" "$dir"
