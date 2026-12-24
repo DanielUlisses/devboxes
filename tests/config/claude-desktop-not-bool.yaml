@@ -1,0 +1,3 @@
+# expect: claude_desktop: must be true or false
+claude_account: example
+claude_desktop: "yes"

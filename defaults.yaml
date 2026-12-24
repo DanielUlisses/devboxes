@@ -120,6 +120,10 @@ ovis_token_ref: ""
 # ticket agents: off by default; see clients/_template.yaml.
 skills_catalog: false
 
+# Claude Desktop on the box, its window streamed to your machine: off by
+# default; see clients/_template.yaml.
+claude_desktop: false
+
 # Ticket agents as their own user (<user>-agent), without the box user's
 # credentials: on by default on a devbox (trial passed 2026-11-10); see
 # clients/_template.yaml.

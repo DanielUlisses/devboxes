@@ -280,6 +280,18 @@ BRIDGE_UNIT_DIR=$USER_HOME/.config/systemd/user
 RUN_RESUME_UNIT=devbox-run-resume.service
 RUN_RESUME_UNIT_FILE=$USER_HOME/.config/systemd/user/$RUN_RESUME_UNIT
 TELEGRAF_PORT=8094
+# Claude Desktop, on a devbox whose config sets claude_desktop: the package in
+# DESKTOP_PKG_DIR, built from the newest .deb in Anthropic's apt repository
+# (its index checked against the signing key kept there), run by the box user's
+# DESKTOP_UNIT. DESKTOP_POLICY turns Claude Code's Remote Control off for every
+# user of the box.
+DESKTOP_REPO=https://downloads.claude.ai/claude-desktop/apt/stable
+DESKTOP_PKG_DIR=$ROOT/packages/claude-desktop
+DESKTOP_PKG=devbox-claude-desktop
+DESKTOP_UNIT=devbox-claude-desktop.service
+DESKTOP_UNIT_FILE=$USER_HOME/.config/systemd/user/$DESKTOP_UNIT
+DESKTOP_BIN=/usr/local/bin/devbox-claude-desktop
+DESKTOP_POLICY=/etc/claude-code/managed-settings.d/50-devbox-claude-desktop.json
 
 usage() {
   cat <<EOF
@@ -316,7 +328,8 @@ Run inside a devbox.
              with Azure DevOps repos, a key for it to add there by hand
   update     after finish: bring current what finish and bootstrap installed
              (skills, plugins, herdr plugins, pacman -Syu unless
-             --no-pacman-upgrade, mise "latest" tools, Claude Code, agy and cursor-agent, the
+             --no-pacman-upgrade, mise "latest" tools, Claude Code, Claude
+             Desktop with claude_desktop, agy and cursor-agent, the
              azure-devops az extension, new gh/nvim config files, nvim
              plugins to lazy-lock.json); sync runs it
   logout     remove this box's SSH keys from GitHub and log out of az and
@@ -2884,6 +2897,8 @@ finish() {
   fi
   isolated old_loop_only "$config" ovis install_ovis "$config"
   ((STATUS == 0)) || say "ovis: failed; rerun devbox update"
+  isolated install_claude_desktop "$config"
+  ((STATUS == 0)) || say "claude-desktop: failed; rerun devbox update"
   install_agy || true
   isolated old_loop_only "$config" cursor-agent install_cursor_agent
 
@@ -3459,6 +3474,125 @@ WantedBy=default.target"
   fi
 }
 
+# The newest Claude Desktop in Anthropic's apt repository, as "<version>
+# <url> <sha256>". The index is trusted only when signed by the key in
+# DESKTOP_PKG_DIR and not expired (Release and Release.gpg: the InRelease with
+# the same text, served on 2026-12-23, failed its own signature); it names the package list's sha256, which
+# names the .deb's.
+claude_desktop_latest() {
+  local tmp list=main/binary-amd64/Packages until sha found
+  tmp="$(mktemp -d)"
+  # Expanded now: tmp is local, gone when the subshell this runs in exits.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  curl -fsSL -o "$tmp/Release" "$DESKTOP_REPO/dists/stable/Release" \
+    -o "$tmp/Release.gpg" "$DESKTOP_REPO/dists/stable/Release.gpg" ||
+    die "claude-desktop: could not fetch the index from $DESKTOP_REPO"
+  gpg --dearmor <"$DESKTOP_PKG_DIR/anthropic.asc" >"$tmp/key.gpg" 2>/dev/null
+  gpgv --keyring "$tmp/key.gpg" "$tmp/Release.gpg" "$tmp/Release" 2>/dev/null ||
+    die "claude-desktop: the index isn't signed by Anthropic's key ($DESKTOP_PKG_DIR/anthropic.asc)"
+  until="$(sed -n 's/^Valid-Until: //p' "$tmp/Release")"
+  if [[ -z $until ]] || (($(date -d "$until" +%s) <= $(date +%s))); then
+    die "claude-desktop: the index expired (${until:-no Valid-Until})"
+  fi
+  sha="$(awk -v f="$list" '/^[^ ]/ {on = ($0 == "SHA256:")} on && $3 == f {print $1}' "$tmp/Release")"
+  if ! curl -fsSL -o "$tmp/Packages" "$DESKTOP_REPO/dists/stable/$list" ||
+    ! sha256sum -c --quiet <<<"$sha  $tmp/Packages" >/dev/null; then
+    die "claude-desktop: could not fetch the package list with sha256 '$sha'"
+  fi
+  found="$(awk -F': ' '
+    $1 == "Package" {name = $2} $1 == "Version" {version = $2}
+    $1 == "Filename" {file = $2} $1 == "SHA256" {sha = $2}
+    /^$/ {if (name == "claude-desktop") print version, file, sha; name = ""}
+    END {if (name == "claude-desktop") print version, file, sha}' "$tmp/Packages" | sort -V | tail -n1)"
+  [[ $found =~ ^[0-9]+(\.[0-9]+)*\ pool/[A-Za-z0-9._/-]+\.deb\ [0-9a-f]{64}$ ]] ||
+    die "claude-desktop: no usable claude-desktop in the package list (got '$found')"
+  printf '%s %s/%s %s\n' "${found%% *}" "$DESKTOP_REPO" "$(cut -d' ' -f2 <<<"$found")" "${found##* }"
+}
+
+# On a box with claude_desktop set: the app installed or upgraded, Remote
+# Control off by policy, and the unit that serves it enabled and started.
+# Never upgrades or restarts an app that is running, since that would end its
+# local sessions: it says how instead. Without the field, all of it is removed
+# but the app's own data. Runs as the box user.
+install_claude_desktop() {
+  local config="$1" version="" url sha have tmp unit
+  [[ $(jq -r .role <<<"$config") == devbox ]] || return 0
+  if [[ $(jq -r '.claude_desktop == true' <<<"$config") != true ]]; then
+    if [[ -f $DESKTOP_UNIT_FILE ]]; then
+      if [[ -d /run/systemd/system ]]; then user_systemctl disable -q --now "$DESKTOP_UNIT" 2>/dev/null || true; fi
+      rm -f "$DESKTOP_UNIT_FILE"
+      changed "claude-desktop: stopped (claude_desktop is off)"
+    fi
+    if pacman -Qq "$DESKTOP_PKG" &>/dev/null; then
+      sudo pacman -Rns --noconfirm "$DESKTOP_PKG" >/dev/null
+      changed "claude-desktop: removed $DESKTOP_PKG"
+    fi
+    [[ ! -e $DESKTOP_POLICY && ! -L $DESKTOP_BIN ]] || sudo rm -f "$DESKTOP_POLICY" "$DESKTOP_BIN"
+    return 0
+  fi
+
+  # First, so nothing below ever runs without it.
+  local policy='{"disableRemoteControl": true, "remoteControlAtStartup": false}'
+  if [[ ! -f $DESKTOP_POLICY || $(<"$DESKTOP_POLICY") != "$policy" ]]; then
+    sudo install -D -m 644 /dev/stdin "$DESKTOP_POLICY" <<<"$policy"
+    changed "claude-desktop: Remote Control is off for this box ($DESKTOP_POLICY)"
+  fi
+
+  have="$(pacman -Q "$DESKTOP_PKG" 2>/dev/null | cut -d' ' -f2 || true)"
+  have="${have%-*}"
+  read -r version url sha < <(claude_desktop_latest) || true
+  [[ -n $version ]] || die "claude-desktop: no version to install (above)"
+  if [[ $have != "$version" ]]; then
+    if [[ -n $have ]] && user_systemctl is-active -q "$DESKTOP_UNIT"; then
+      say "claude-desktop: $version is out ($have is running). When no session is working there: systemctl --user stop $DESKTOP_UNIT && devbox update"
+    else
+      tmp="$(mktemp -d)"
+      cp "$DESKTOP_PKG_DIR/PKGBUILD" "$tmp/"
+      # -d: pacman installs the dependencies with the package, below. The log
+      # is the box user's own.
+      # shellcheck disable=SC2024
+      if ! (cd "$tmp" && CLAUDE_DESKTOP_VERSION="$version" CLAUDE_DESKTOP_URL="$url" CLAUDE_DESKTOP_SHA256="$sha" \
+        PKGDEST="$tmp" PKGEXT=.pkg.tar makepkg -d >"$tmp/log" 2>&1) ||
+        ! sudo pacman -U --noconfirm "$tmp/$DESKTOP_PKG-$version-1-x86_64.pkg.tar" >>"$tmp/log" 2>&1; then
+        tail -n 20 "$tmp/log" >&2
+        rm -rf "$tmp"
+        die "claude-desktop: could not install $version (above)"
+      fi
+      rm -rf "$tmp"
+      changed "claude-desktop: installed $version${have:+ (was $have)}"
+    fi
+  fi
+
+  if [[ $(readlink "$DESKTOP_BIN" 2>/dev/null) != "$ROOT/bin/devbox-claude-desktop" ]]; then
+    sudo ln -sfn "$ROOT/bin/devbox-claude-desktop" "$DESKTOP_BIN"
+  fi
+  unit="[Unit]
+Description=Claude Desktop, streamed to your machine by bin/devbox-desktop
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h
+ExecStart=$DESKTOP_BIN serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target"
+  if [[ ! -d /run/systemd/system ]]; then
+    say "claude-desktop: no systemd, not started"
+    return 0
+  fi
+  ! write_if_changed "$DESKTOP_UNIT_FILE" "$unit" 644 || changed "claude-desktop: wrote ${DESKTOP_UNIT_FILE/#$USER_HOME/\~}"
+  [[ $(loginctl show-user "$USER_NAME" -p Linger --value 2>/dev/null) == yes ]] ||
+    sudo loginctl enable-linger "$USER_NAME"
+  user_systemctl daemon-reload
+  if ! user_systemctl is-enabled -q "$DESKTOP_UNIT" 2>/dev/null || ! user_systemctl is-active -q "$DESKTOP_UNIT"; then
+    user_systemctl enable -q --now "$DESKTOP_UNIT"
+    changed "claude-desktop: running; on your machine: bin/devbox-desktop <client>"
+  fi
+}
+
 # Every skill repo pulled and re-installed when its head moved; skills newly
 # listed installed. One failing skill doesn't stop the others.
 update_skills() {
@@ -3677,6 +3811,8 @@ update() {
   run_step claude update_claude
   run_step agy update_agy
   run_step cursor-agent old_loop_only "$config" cursor-agent update_cursor_agent
+  # After pacman, whose upgrade it builds on.
+  run_step claude-desktop install_claude_desktop "$config"
   [[ -z $(ado_orgs "$config") ]] || run_step az update_az
   run_step tmux stow_dotfiles tmux
   run_step configs copy_configs

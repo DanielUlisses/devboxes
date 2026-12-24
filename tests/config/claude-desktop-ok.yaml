@@ -1,0 +1,3 @@
+# expect: ok
+claude_account: example
+claude_desktop: true

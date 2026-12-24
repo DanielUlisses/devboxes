@@ -236,6 +236,19 @@ skills: []
 # Default: false.
 # skills_catalog: true
 
+# Whether the box runs Claude Desktop itself, for a client that allows no
+# Remote Control: `devbox finish` and `update` install Anthropic's own package
+# (its signed .deb, repackaged for pacman) and run it as the box user's
+# devbox-claude-desktop unit in an xpra session, from boot. On your machine,
+# `bin/devbox-desktop <client>` shows just the app's windows over ssh; closing
+# it leaves the app and its sessions running. It also turns Claude Code's Remote
+# Control off for the whole box (a managed setting no user setting overrides).
+# About 2.5 GB of disk, with the Chromium the sign-in needs. Turning it off
+# removes the package, the unit and that setting; the app's data in
+# ~/.config/Claude stays. Devbox only. See README.md, Claude Desktop on a box.
+# Default: false.
+# claude_desktop: true
+
 # Whether ticket agents run as their own user, <user>-agent (daniel-agent),
 # instead of as you. `devbox sync` creates it with group tkwork, installs the
 # root-owned wrapper /usr/local/libexec/tk-agent-claude and the sudoers rule

@@ -1,0 +1,34 @@
+# Anthropic's own Claude Desktop .deb, repackaged unchanged for pacman: no
+# patches. bin/devbox (install_claude_desktop) builds it with the version, URL
+# and sha256 it read from Anthropic's signed apt index, so nothing is pinned
+# here. It depends on all the streamed session needs, so removing it takes
+# those along (pacman -Rns).
+# shellcheck shell=bash disable=SC2034,SC2154 # makepkg reads and sets these
+pkgname=devbox-claude-desktop
+pkgver="${CLAUDE_DESKTOP_VERSION:?set by bin/devbox}"
+pkgrel=1
+pkgdesc="Anthropic's Claude Desktop, streamed from a devbox with xpra"
+arch=(x86_64)
+url=https://claude.ai
+license=(LicenseRef-Anthropic)
+depends=(
+  # The app's own, as its .deb lists them.
+  gtk3 libnotify nss xdg-utils at-spi2-core libdrm mesa libxcb libsecret
+  glib2 libxtst util-linux-libs libpipewire alsa-lib xdg-desktop-portal
+  xdg-desktop-portal-gtk bubblewrap socat
+  # The session (bin/devbox-claude-desktop): a virtual display streamed window
+  # by window, a keyring for the sign-in, and a browser to sign in with.
+  xpra xorg-server-xvfb xorg-xauth dbus gnome-keyring chromium
+  ttf-dejavu noto-fonts noto-fonts-emoji
+)
+provides=("claude-desktop=$pkgver")
+conflicts=(claude-desktop)
+options=(!strip !debug)
+source=("claude-desktop_${pkgver}_amd64.deb::${CLAUDE_DESKTOP_URL:?set by bin/devbox}")
+noextract=("claude-desktop_${pkgver}_amd64.deb")
+sha256sums=("${CLAUDE_DESKTOP_SHA256:?set by bin/devbox}")
+
+package() {
+  bsdtar -xOf "$srcdir/claude-desktop_${pkgver}_amd64.deb" 'data.tar.*' | bsdtar -xpf - -C "$pkgdir"
+  rm -rf "$pkgdir/usr/share/lintian"
+}
