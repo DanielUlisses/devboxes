@@ -136,6 +136,9 @@ HUB_ENV_FILE=/etc/tk-hub/hub.env
 # and unused images created more recently (docker's until filter goes by when
 # the image was built, not when it was pulled).
 MAINTENANCE_TMP_DAYS=3
+# Scratchpads from this many days on once /tmp is MAINTENANCE_TMP_FULL % full.
+MAINTENANCE_TMP_FULL=80
+MAINTENANCE_TMP_FULL_DAYS=1
 MAINTENANCE_IMAGE_HOURS=168
 # The last run's report, readable by the box user.
 MAINTENANCE_REPORT=$STATE/maintenance-report.txt
@@ -344,9 +347,9 @@ Run inside a devbox.
              cursor-agent versions (and, on a runner box, Docker volumes) and
              report what else could go; --dry-run deletes
              nothing; sync schedules it (devbox-maintenance.timer) on every box,
-             weekly, or nightly on a runner box
+             nightly
   doctor     check disks, /tmp, memory, OOM kills, services, timers and stale
-             processes; exits 1 on a failure; sync schedules it weekly
+             processes; exits 1 on a failure; sync schedules it nightly
              (devbox-doctor.timer) on every box
   agent-login
              with agent_user: save a token from claude setup-token (run it
@@ -1248,9 +1251,12 @@ maintenance_sizes() {
 # nothing wrote to for $MAINTENANCE_TMP_DAYS days, unless a process has a file
 # open or its cwd there, or a process runs in the project the scratchpad belongs
 # to (its directory name is that cwd with / and . as -): a session can sit idle
-# for days and still want its scratchpad. Deletes them unless $1 is true.
+# for days and still want its scratchpad. Newer Claude Code versions use
+# /tmp/claude-<uid>/s/<12 digits>, which names no project: one of those also
+# stays when a claude running now started before its last write, as it may be
+# that session's. Deletes them unless $1 is true.
 clean_tmp() {
-  local dry_run="$1" link dir project session size
+  local dry_run="$1" link dir project session size days=$((MAINTENANCE_TMP_DAYS * 1440)) age idle
   local -A in_use=() projects=()
   shopt -s nullglob
   for link in /proc/[0-9]*/cwd /proc/[0-9]*/fd/*; do
@@ -1262,13 +1268,22 @@ clean_tmp() {
       projects[${dir//[\/.]/-}]=1
     fi
   done
+  # Minutes the longest running claude has been up; 0 with none.
+  age="$(ps -C claude -o etimes= | sort -n | tail -n1 || true)"
+  age=$((${age:-0} / 60))
   for dir in /tmp/claude-*/*/*/; do
     dir="${dir%/}"
-    [[ ! -L $dir && ${dir##*/} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || continue
+    idle=$days
+    if [[ $dir =~ ^/tmp/claude-[0-9]+/s/[0-9]{12}$ ]]; then
+      ((age < idle)) || idle=$((age + 1))
+    elif [[ ! ${dir##*/} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+      continue
+    fi
+    [[ ! -L $dir ]] || continue
     project="${dir%/*}"
     project="${project##*/}"
     [[ -z ${in_use[$project/${dir##*/}]:-} && -z ${projects[$project]:-} ]] || continue
-    [[ -z $(find "$dir" -xdev -mmin "-$((MAINTENANCE_TMP_DAYS * 1440))" -print -quit 2>/dev/null) ]] || continue
+    [[ -z $(find "$dir" -xdev -mmin "-$idle" -print -quit 2>/dev/null) ]] || continue
     size="$(du -sh "$dir" 2>/dev/null | cut -f1)"
     if [[ $dry_run == true ]]; then
       printf '  would delete %s %s\n' "$size" "$dir"
@@ -1452,11 +1467,13 @@ report_worktrees() {
 # Everything but the deleting is a report: what took space, what could go by
 # hand. The journal gets it, and $MAINTENANCE_REPORT keeps the last one.
 maintenance() {
-  local config="$1" dry_run=false agent_home
+  local config="$1" dry_run=false agent_home used
   [[ ${2:-} != --dry-run ]] || dry_run=true
+  used="$(df --output=pcent /tmp | tail -n1 | tr -dc 0-9)"
+  ((used < MAINTENANCE_TMP_FULL)) || MAINTENANCE_TMP_DAYS=$MAINTENANCE_TMP_FULL_DAYS
   {
     printf 'devbox maintenance, %s%s\n' "$(date '+%F %T')" "$($dry_run && echo ' (dry run, nothing deleted)')"
-    echo "Scratchpads unused for $MAINTENANCE_TMP_DAYS days:"
+    echo "Scratchpads unused for $MAINTENANCE_TMP_DAYS days (/tmp is $used% full):"
     clean_tmp "$dry_run"
     echo "Docker, unused for $((MAINTENANCE_IMAGE_HOURS / 24)) days:"
     clean_docker "$dry_run"
@@ -2210,14 +2227,10 @@ sync() {
   journal_cap
   sync_packages "$config"
   upgrade_timer
-  # A runner's jobs can fill its small disk in far less than a week.
-  if [[ $role == runner ]]; then
-    calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images, old packages and volumes, report the rest" maintenance "*-*-* 04:30"
-  else
-    calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images and old packages, report the rest" maintenance "Sun 04:30"
-  fi
+  # Every night: agents (and a runner's jobs) can fill a disk in days.
+  calendar_timer "$MAINTENANCE_UNIT" "delete unused scratchpads, images and old packages, report the rest" maintenance "*-*-* 04:30"
   # After the cleanup, so it reports what the cleanup left.
-  calendar_timer "$DOCTOR_UNIT" "check the box's health" doctor "Sun 05:30"
+  calendar_timer "$DOCTOR_UNIT" "check the box's health" doctor "*-*-* 05:30"
   tmp_on_disk "$config"
   if [[ $role == runner ]]; then
     if [[ $(jq -r '.runners.op_token' <<<"$config") != false ]]; then

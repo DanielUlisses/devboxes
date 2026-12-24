@@ -524,9 +524,8 @@ bin/devbox-tmp-disk --restart <client>
 ```
 
 Every box also gets `devbox-maintenance.timer`, written and enabled by `devbox
-sync`: Sundays at 04:30, or every night at 04:30 on a runner box (up to 30
-minutes later, run at the next boot if the box was off), at idle priority. It is
-not configurable.
+sync`: every night at 04:30 (up to 30 minutes later, run at the next boot if the
+box was off), at idle priority. It is not configurable.
 
 ```
 devbox maintenance --dry-run   # what it would delete; deletes nothing
@@ -536,7 +535,10 @@ cat /var/lib/devbox/maintenance-report.txt   # the last run
 It deletes:
 
 - Claude scratchpads with no write for 3 days, unless a process has a file open
-  or its cwd there, or runs in that scratchpad's project.
+  or its cwd there, or runs in that scratchpad's project. One in the newer
+  `/tmp/claude-<uid>/s/` names no project, so it also stays while a `claude`
+  that was already running at its last write is still up. With `/tmp` 80% full
+  or more, 1 day without a write is enough.
 - Docker images no container uses (a stopped one counts as using it) and build
   cache, created over 7 days ago. That's when the image was built, not when it
   was pulled, so an old image pulled today goes at the next run if nothing uses
