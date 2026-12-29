@@ -104,8 +104,8 @@ RUNNER_RESOLVED_CONF=/etc/systemd/resolved.conf.d/devbox-runner.conf
 # the box's own pin (RUNNER_PIN, "<version> <sha256>", written by `devbox
 # update`) is newer. Each version unpacks into RUNNER_DIST/<version>, with
 # RUNNER_DIST/current linking the one in use; each job's sandbox copies it.
-RUNNER_VERSION=2.338.0
-RUNNER_SHA256=af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32
+RUNNER_VERSION=2.339.1
+RUNNER_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 RUNNER_PIN=$STATE/runner-version
 RUNNER_DIST=/opt/actions-runner
 RUNNER_RELEASES=https://github.com/actions/runner/releases/download
@@ -339,8 +339,9 @@ Run inside a devbox.
              tailscale (the Azure DevOps key is removed by hand; it says
              which); bin/devbox-destroy runs it
   upgrade    pacman -Syu, then restart tailscaled and docker if their binary
-             was replaced; sync schedules it daily (devbox-upgrade.timer) on
-             every box, whatever the role
+             was replaced; on a runner box, also what update does there (the
+             latest actions/runner); sync schedules it daily
+             (devbox-upgrade.timer) on every box, whatever the role
   maintenance
              delete unused scratchpads, Docker images, the agent user's
              Podman images, pacman's cached old versions and old Claude and
@@ -1122,9 +1123,16 @@ runner_busy() {
 # running, patch or not). Docker is left alone while a runner box has a job
 # running, as restarting it would kill the job; the binary stays marked
 # replaced, so the next run restarts it. Run daily by the timer upgrade_timer
-# installs; safe to run by hand.
+# installs; safe to run by hand. $1: the box's config. A runner box first gets
+# the latest actions/runner, as GitHub gives no jobs to one that falls behind;
+# jobs run from their own copies, so a running one is unaffected. Its failure
+# doesn't stop the OS upgrade, but fails the run, which doctor reports.
 upgrade() {
-  local before upgraded=() unit
+  local before upgraded=() unit runner_failed=false
+  if [[ $(box_role "$1") == runner ]]; then
+    # Its own process: set -e is off inside a function called before ||.
+    "$ROOT/bin/devbox" update || runner_failed=true
+  fi
   before="$(pacman -Q | sort)"
   pacman -Syu --noconfirm -q >/dev/null || die "upgrade: pacman -Syu failed"
   mapfile -t upgraded < <(comm -13 <(printf '%s\n' "$before") <(pacman -Q | sort) | cut -d' ' -f1)
@@ -1135,6 +1143,7 @@ upgrade() {
   fi
   if [[ ! -d /run/systemd/system ]]; then
     say "upgrade: no systemd, daemons not restarted"
+    ! $runner_failed || die "upgrade: the actions/runner update failed (above)"
     return
   fi
   for unit in "${UPGRADE_RESTART[@]}"; do
@@ -1146,6 +1155,7 @@ upgrade() {
     systemctl restart "$unit.service"
     say "upgrade: restarted $unit (its binary was replaced)"
   done
+  ! $runner_failed || die "upgrade: the actions/runner update failed (above)"
 }
 
 # The daily upgrade, every role: a oneshot service running `devbox upgrade`
@@ -4111,7 +4121,7 @@ main() {
       ((EUID == 0)) || exec sudo "$0" "${args[@]}"
       case "$cmd" in
         bootstrap) bootstrap ;;
-        upgrade) upgrade ;;
+        upgrade) upgrade "$(stored_config)" ;;
         maintenance) maintenance "$(stored_config)" "$@" ;;
         doctor) doctor "$(stored_config)" ;;
         agent-login) agent_login "$@" ;;

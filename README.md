@@ -508,6 +508,11 @@ binary stays marked, so the next daily run restarts it. A restart of
 `tailscaled` briefly drops open Tailscale SSH sessions. Without systemd
 (a plain chroot) there is no timer.
 
+On a runner box it first does what `devbox update` does there: installs the
+latest `actions/runner` (see [The dispatcher](#the-dispatcher)). If that
+fails, the OS upgrade still runs, but the unit ends as failed, which `devbox
+doctor` reports.
+
 ### `/tmp`, maintenance and health: `devbox maintenance`, `devbox doctor`
 
 Arch mounts `/tmp` as a tmpfs, whose files stay in the box's memory and swap
@@ -1270,10 +1275,11 @@ the box's own pin in `/var/lib/devbox/runner-version` when that is newer,
 else the script's: it downloads the tarball, checks its sha256, unpacks it
 into `/opt/actions-runner/<version>` and links
 `/opt/actions-runner/current`, from which each job copies. GitHub stops
-serving runners that fall too far behind, so `devbox update` on a runner
-box (as `daniel` or root) reads the latest release from
-`GET /repos/actions/runner/releases/latest`, pins its version and the
-`digest` GitHub publishes for the tarball in
+giving jobs to runners that fall too far behind, and these can't update
+themselves (each lasts one job), so the daily `devbox upgrade` runs `devbox
+update`, which on a runner box (by hand, as `daniel` or root) reads the
+latest release from `GET /repos/actions/runner/releases/latest`, pins its
+version and the `digest` GitHub publishes for the tarball in
 `/var/lib/devbox/runner-version`, and installs it; jobs started after that
 use it. Bumping `RUNNER_VERSION` in the repo brings every box at least that
 far on its next sync.
